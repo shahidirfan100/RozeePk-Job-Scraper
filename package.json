@@ -1,6 +1,6 @@
 {
     "name": "rozeepk-jobs-scraper",
-    "version": "2.2.0",
+    "version": "2.3.0",
     "description": "Fast RozeePk jobs scraper using Playwright Firefox with direct API fetching.",
     "type": "module",
     "dependencies": {

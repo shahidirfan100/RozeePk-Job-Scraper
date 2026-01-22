@@ -164,16 +164,15 @@ Actor.main(async () => {
             try {
                 log.info(`📄 Loading: ${url}`);
                 await page.goto(url, {
-                    waitUntil: 'networkidle',
+                    waitUntil: 'domcontentloaded',
                     timeout: 90000
                 });
-                await page.waitForTimeout(2000);
+                await page.waitForTimeout(3000);
 
-                // Extract rzTkn token from page
-                rzTkn = await page.evaluate(() => {
-                    const match = document.documentElement.innerHTML.match(/rzTkn\s*[:=]\s*['"]([^'"]+)['"]/);
-                    return match ? match[1] : '';
-                });
+                // Extract rzTkn token from page using page.content() to avoid null errors
+                const pageContent = await page.content();
+                const match = pageContent.match(/rzTkn\s*[:=]\s*['"]([^'"]+)['"]/);
+                rzTkn = match ? match[1] : '';
 
                 if (rzTkn) {
                     log.info(`🔑 Extracted rzTkn token: ${rzTkn.substring(0, 10)}...`);
@@ -186,9 +185,11 @@ Actor.main(async () => {
             }
         }
 
-        // Warn if no token found but continue anyway
+        // Token is required - exit if not found
         if (!rzTkn) {
-            log.warning('⚠️ Could not extract rzTkn token, continuing anyway...');
+            log.error('❌ Could not extract rzTkn token from any page. Cannot proceed.');
+            await browser.close();
+            return;
         }
 
         // ===== STEP 3: Fetch jobs via API =====

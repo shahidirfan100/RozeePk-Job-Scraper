@@ -2,7 +2,7 @@ import { Actor, log } from 'apify';
 import { Dataset } from 'crawlee';
 import { chromium } from 'playwright';
 
-// ----------------- Constants -----------------
+// ------Constants -----------------
 
 const BASE_URL = 'https://www.rozee.pk';
 const SEARCH_API_URL = `${BASE_URL}/services/job/jobSearch`;
@@ -93,8 +93,8 @@ Actor.main(async () => {
         proxyConfiguration,
     } = input;
 
-    const RESULTS_WANTED = parseNumber(RESULTS_WANTED_RAW, 100);
-    const MAX_PAGES = parseNumber(MAX_PAGES_RAW, 50);
+    const RESULTS_WANTED = parseNumber(RESULTS_WANTED_RAW, 20);
+    const MAX_PAGES = parseNumber(MAX_PAGES_RAW, 10);
 
     const proxyConfig = await Actor.createProxyConfiguration(proxyConfiguration);
     const proxyUrl = proxyConfig ? await proxyConfig.newUrl() : null;
@@ -140,10 +140,10 @@ Actor.main(async () => {
 
         const page = await context.newPage();
 
-        // Block heavy resources for speed
+        // Block heavy resources for speed (keep stylesheets for page load)
         await page.route('**/*', (route) => {
             const type = route.request().resourceType();
-            if (['image', 'media', 'font', 'stylesheet'].includes(type)) {
+            if (['image', 'media', 'font'].includes(type)) {
                 return route.abort();
             }
             return route.continue();
@@ -151,22 +151,44 @@ Actor.main(async () => {
 
         // ===== STEP 2: Load page and extract token =====
         const searchKw = keyword?.trim() || 'all';
-        const initialUrl = `${BASE_URL}/job/jsearch/q/${encodeURIComponent(searchKw)}/fc/1`;
-        log.info(`📄 Loading: ${initialUrl}`);
+        let rzTkn = '';
 
-        await page.goto(initialUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
-        await page.waitForTimeout(1500);
+        // Try to load search page first, fall back to homepage if it fails
+        const urlsToTry = [
+            `${BASE_URL}/job/jsearch/q/${encodeURIComponent(searchKw)}/fc/1`,
+            `${BASE_URL}/`,
+        ];
 
-        // Extract rzTkn token from page
-        const rzTkn = await page.evaluate(() => {
-            const match = document.documentElement.innerHTML.match(/rzTkn\s*[:=]\s*['"]([^'"]+)['"]/);
-            return match ? match[1] : '';
-        });
+        for (let i = 0; i < urlsToTry.length; i++) {
+            const url = urlsToTry[i];
+            try {
+                log.info(`📄 Loading: ${url}`);
+                await page.goto(url, {
+                    waitUntil: 'networkidle',
+                    timeout: 90000
+                });
+                await page.waitForTimeout(2000);
 
+                // Extract rzTkn token from page
+                rzTkn = await page.evaluate(() => {
+                    const match = document.documentElement.innerHTML.match(/rzTkn\s*[:=]\s*['"]([^'"]+)['"]/);
+                    return match ? match[1] : '';
+                });
+
+                if (rzTkn) {
+                    log.info(`🔑 Extracted rzTkn token: ${rzTkn.substring(0, 10)}...`);
+                    break;
+                } else {
+                    log.warning(`⚠️ No token found on ${url}`);
+                }
+            } catch (err) {
+                log.warning(`Failed to load ${url}: ${err.message}`);
+            }
+        }
+
+        // Warn if no token found but continue anyway
         if (!rzTkn) {
-            log.warning('⚠️ Could not extract rzTkn token, API calls may fail');
-        } else {
-            log.info(`🔑 Extracted rzTkn token: ${rzTkn.substring(0, 10)}...`);
+            log.warning('⚠️ Could not extract rzTkn token, continuing anyway...');
         }
 
         // ===== STEP 3: Fetch jobs via API =====

@@ -1,160 +1,203 @@
-# RozeePk Jobs Scraper
+# Rozee.pk Jobs Scraper
 
-Effortlessly scrape and collect job listings from Rozee.pk, Pakistan's leading job board. This powerful Apify actor automates the extraction of job opportunities, including titles, companies, locations, salaries, and detailed descriptions, directly from RozeePk's search results and individual job pages.
+Extract comprehensive job listings from Rozee.pk, Pakistan's leading job portal. Collect job titles, companies, locations, salaries, required skills, and more at scale. Perfect for job market research, recruitment analytics, and career trend analysis.
 
-## 🚀 Key Features
+## Features
 
-- **⚡ Hybrid Architecture**: Uses ultra-fast Cheerio crawler for list pages (10-20x faster) + Playwright only for detail pages requiring JavaScript
-- **🎯 Comprehensive Job Data Extraction**: Captures essential job details such as title, company, location, salary, contract type, posting date, and full descriptions
-- **💰 Low Memory Footprint**: Cheerio-based list scraping uses 80-90% less memory than full browser automation
-- **🔍 Flexible Search Options**: Search by keywords, locations, or categories to target specific job markets in Pakistan
-- **📄 Pagination Handling**: Automatically navigates through multiple search result pages with minimal resource usage
-- **🎭 Stealth & Anti-Detection**: Fingerprinting, UA rotation, session pooling, proxy support for reliable enterprise scraping
-- **📊 Structured Output**: Saves data in clean, consistent JSON format ready for analysis or integration
-- **🌐 Proxy Support**: Built-in support for Apify proxies to handle rate limits and ensure reliable scraping
-- **📈 Production-Ready**: Optimized for speed, memory efficiency, and large-scale job data collection
+- **Fast Data Collection** — Extracts jobs directly from search results efficiently
+- **Flexible Filtering** — Search by keyword, location, or both
+- **Complete Job Data** — Captures titles, companies, salaries, skills, and descriptions
+- **Auto Pagination** — Automatically navigates through all result pages
+- **Reliable Output** — Clean, structured JSON data ready for analysis
 
-## 📋 Input Parameters
+## Use Cases
 
-Configure the scraper with the following options to customize your job search:
+### Job Market Research
+Analyze the Pakistani job market to understand demand for specific roles. Track which skills are most requested and identify salary trends across different cities.
 
-| Parameter | Type | Description | Default |
-|-----------|------|-------------|---------|
-| `keyword` | string | Job title or skill to search for (e.g., "software engineer", "sales executive"). | - |
-| `location` | string | Location filter (e.g., "Lahore", "Karachi"). | - |
-| `category` | string | Job category to filter by (if supported by RozeePk). | - |
-| `startUrl` / `url` / `startUrls` | string/array | Specific RozeePk search URL(s) to start from. Overrides keyword/location if provided. | - |
-| `results_wanted` | integer | Maximum number of job listings to collect. | 100 |
-| `max_pages` | integer | Maximum number of search pages to visit. | 20 |
-| `collectDetails` | boolean | Whether to visit job detail pages for full descriptions. | true |
-| `proxyConfiguration` | object | Proxy settings for enhanced scraping reliability. | Apify Proxy recommended |
+### Recruitment Intelligence
+Monitor competitor job postings and industry hiring patterns. Build comprehensive databases of job opportunities for recruitment platforms.
 
-### Example Input Configuration
+### Career Analytics
+Gather data on job requirements, experience levels, and skill demands. Help job seekers understand market expectations for their target roles.
 
-```json
-{
-  "keyword": "software engineer",
-  "location": "Lahore",
-  "results_wanted": 50,
-  "collectDetails": true,
-  "proxyConfiguration": {
-    "useApifyProxy": true
-  }
-}
-```
+### Salary Benchmarking
+Collect salary information across roles and locations. Create compensation reports and benchmarking analyses for HR teams.
 
-## 📊 Output Data Structure
+---
 
-Each scraped job is saved as a JSON object with the following fields:
+## Input Parameters
 
-```json
-{
-  "title": "Software Engineer",
-  "company": "TechCorp",
-  "category": "IT",
-  "location": "Lahore, Pakistan",
-  "salary": "PKR 50,000 - 100,000",
-  "contract_type": "Full Time/Permanent",
-  "date_posted": "Nov 15, 2025",
-  "description_html": "<p>Detailed job description...</p>",
-  "description_text": "Plain text version of the job description...",
-  "url": "https://www.rozee.pk/job/123456.html"
-}
-```
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `keyword` | String | No | — | Job search keyword (e.g., 'Software Engineer') |
+| `location` | String | No | — | City or region filter (e.g., 'Lahore', 'Karachi') |
+| `results_wanted` | Integer | No | `20` | Maximum number of jobs to scrape |
+| `max_pages` | Integer | No | `10` | Maximum search result pages to visit |
+| `proxyConfiguration` | Object | No | Residential | Proxy settings for reliable access |
 
-- **title**: Job position title
-- **company**: Hiring company name
-- **category**: Job category (if available)
-- **location**: Job location in Pakistan
-- **salary**: Salary information (when provided, in PKR)
-- **contract_type**: Type of contract (Full Time, Part Time, etc.)
-- **date_posted**: Job posting date
-- **description_html**: Full job description in HTML format
-- **description_text**: Plain text version of the description
-- **url**: Direct link to the job posting on RozeePk
+---
 
-## 🛠️ Usage Examples
+## Output Data
 
-### Basic Job Search
-Run the actor with simple keyword and location inputs to collect recent job listings:
+Each job in the dataset contains:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `job_id` | String | Unique job identifier |
+| `url` | String | Direct link to job posting |
+| `title` | String | Job title |
+| `company` | String | Hiring company name |
+| `location` | String | Job location(s) |
+| `salary` | String | Salary information if available |
+| `contract_type` | String | Employment type |
+| `experience` | String | Required experience level |
+| `skills` | Array | List of required skills |
+| `description_text` | String | Full job description |
+| `date_posted` | String | When the job was posted |
+
+---
+
+## Usage Examples
+
+### Basic Keyword Search
+
+Search for software engineering jobs:
 
 ```json
 {
-  "keyword": "marketing",
-  "location": "Karachi",
-  "results_wanted": 25
+    "keyword": "software engineer",
+    "results_wanted": 50
 }
 ```
 
-### Advanced Configuration
-For targeted scraping with proxy support:
+### Location-Specific Search
+
+Find jobs in Lahore:
 
 ```json
 {
-  "startUrls": ["https://www.rozee.pk/job/jsearch/q/data%20analyst"],
-  "collectDetails": true,
-  "max_pages": 10,
-  "proxyConfiguration": {
-    "useApifyProxy": true,
-    "apifyProxyGroups": ["RESIDENTIAL"]
-  }
+    "keyword": "marketing",
+    "location": "Lahore",
+    "results_wanted": 100
 }
 ```
 
-### Integration with Apify API
-Use the Apify API to run the scraper programmatically:
+### Large Scale Collection
 
-```bash
-curl -X POST https://api.apify.com/v2/acts/your-actor-id/runs \
-  -H "Authorization: Bearer YOUR_API_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"keyword": "sales executive", "location": "Lahore", "results_wanted": 100}'
+Collect all available jobs for a broad keyword:
+
+```json
+{
+    "keyword": "developer",
+    "results_wanted": 500,
+    "max_pages": 30
+}
 ```
 
-## ⚙️ Configuration Best Practices & Memory Requirements
+---
 
-### 💾 Memory Recommendations
+## Sample Output
 
-**Hybrid Architecture Memory Usage:**
-- **Minimum (Development/Testing)**: 2 GB - Supports low concurrency (1-3 jobs at a time)
-- **Recommended (Production)**: 4 GB - Optimal for concurrency 5-10 with stable performance
-- **High Volume**: 8 GB - For heavy workloads with 15+ concurrent detail page extractions
+```json
+{
+    "source": "rozee.pk",
+    "job_id": "1234567",
+    "url": "https://www.rozee.pk/software-engineer-jobs-1234567",
+    "title": "Senior Software Engineer",
+    "company": "Tech Company Pakistan",
+    "location": "Lahore",
+    "salary": "PKR 200,000 - 350,000",
+    "contract_type": "Full-time",
+    "experience": "3-5 years",
+    "skills": ["JavaScript", "React", "Node.js", "MongoDB"],
+    "description_text": "We are looking for a Senior Software Engineer...",
+    "date_posted": "Jan 15, 2026",
+    "scraped_at": "2026-01-22T10:30:00.000Z"
+}
+```
 
-**Why Hybrid is Faster:**
-- **LIST pages**: Cheerio crawler uses ~50-100 MB per page (no browser overhead)
-- **DETAIL pages**: Playwright uses ~400-600 MB per browser instance (JavaScript execution required)
-- **Overall**: 80-90% memory reduction vs full Playwright scraping
+---
 
-### ⚡ Performance Configuration
+## Tips for Best Results
 
-- **Proxy Usage**: Always enable proxy configuration to avoid IP blocking and ensure smooth scraping
-- **Result Limits**: Set reasonable `results_wanted` values to balance data volume and execution time
-- **Detail Scraping**: Enable `collectDetails` for comprehensive data - Playwright only runs for detail pages
-- **Concurrency**: CheerioCrawler runs at 20 concurrent requests, PlaywrightCrawler at 10 (auto-optimized)
-- **Rate Limiting**: The actor handles rate limits automatically with session pooling
+### Choose Effective Keywords
+- Use specific job titles for targeted results
+- Try variations like "developer" vs "engineer"
+- Combine with location for focused searches
 
-## 🔧 Troubleshooting
+### Optimize Collection Size
+- Start small (20-50 results) for testing
+- Increase for production data collection
+- Balance speed vs. data quantity
 
-### Common Issues
-- **No Results Found**: Verify keyword and location spellings. Try broader search terms.
-- **Incomplete Data**: Ensure `collectDetails` is enabled for full descriptions.
-- **Rate Limiting**: Use proxy configuration to distribute requests.
-- **Timeout Errors**: Reduce `results_wanted` or increase timeout settings.
+### Proxy Configuration
+For reliable results, residential proxies are recommended:
 
-### Performance Tips
-- For large datasets, run the actor during off-peak hours.
-- Use specific keywords to reduce irrelevant results.
-- Monitor dataset size to avoid exceeding Apify storage limits.
+```json
+{
+    "proxyConfiguration": {
+        "useApifyProxy": true,
+        "apifyProxyGroups": ["RESIDENTIAL"]
+    }
+}
+```
 
-## 📈 SEO and Discoverability
+---
 
-This scraper is optimized for finding Pakistani job market data. Keywords include: RozeePk scraper, Pakistani jobs, employment Pakistan, job listings Pakistan, automated job scraping, recruitment data, RozeePk API alternative.
+## Integrations
 
-## 🤝 Support and Resources
+Connect your data with:
 
-For questions or issues:
-- Check the Apify community forums
-- Review RozeePk's terms of service before large-scale scraping
-- Ensure compliance with local data protection regulations
+- **Google Sheets** — Export for analysis and reporting
+- **Airtable** — Build searchable job databases
+- **Slack** — Get notifications for new jobs
+- **Webhooks** — Send to custom endpoints
+- **Make** — Create automated workflows
+- **Zapier** — Trigger actions based on job data
 
-*Last updated: November 2025*
+### Export Formats
+
+Download data in multiple formats:
+
+- **JSON** — For developers and APIs
+- **CSV** — For spreadsheet analysis
+- **Excel** — For business reporting
+- **XML** — For system integrations
+
+---
+
+## Frequently Asked Questions
+
+### How many jobs can I collect?
+You can collect all available jobs matching your search criteria. The practical limit depends on search specificity.
+
+### Does it handle pagination automatically?
+Yes, the scraper automatically navigates through result pages until reaching your desired count.
+
+### What if some fields are empty?
+Some jobs may not have all information (salary, for example). Missing data will show as null.
+
+### How often is Rozee.pk data updated?
+Jobs are scraped in real-time from the live website, so you always get current listings.
+
+### Can I filter by experience level?
+Currently, filtering is by keyword and location. Include experience terms in your keyword for targeted results.
+
+---
+
+## Support
+
+For issues or feature requests, contact support through the Apify Console.
+
+### Resources
+
+- [Apify Documentation](https://docs.apify.com/)
+- [API Reference](https://docs.apify.com/api/v2)
+- [Scheduling Runs](https://docs.apify.com/schedules)
+
+---
+
+## Legal Notice
+
+This actor is designed for legitimate data collection purposes. Users are responsible for ensuring compliance with website terms of service and applicable laws. Use data responsibly and respect rate limits.

@@ -114,20 +114,37 @@ Actor.main(async () => {
         location: locationFilter = '',
         results_wanted: RESULTS_WANTED_RAW = 20,
         max_pages: MAX_PAGES_RAW = 10,
+        proxyConfiguration,
     } = input;
 
     const RESULTS_WANTED = parseNumber(RESULTS_WANTED_RAW, 20);
     const MAX_PAGES = parseNumber(MAX_PAGES_RAW, 10);
 
+    // Setup proxy - residential required for this site
+    const proxyConfig = await Actor.createProxyConfiguration(proxyConfiguration);
+
     log.info(`🚀 RozeePk Scraper | target=${RESULTS_WANTED}, keyword="${keyword || 'all'}", location="${locationFilter || 'all'}"`);
 
     let browser;
     try {
-        // ===== STEP 1: Launch Firefox browser (no proxy to avoid connection issues) =====
+        // ===== STEP 1: Launch Firefox browser with proxy =====
         log.info('🦊 Launching Firefox browser...');
+
+        // Get proxy URL for Firefox
+        let proxyServer = null;
+        if (proxyConfig) {
+            const proxyUrl = await proxyConfig.newUrl();
+            if (proxyUrl) {
+                // Parse proxy URL for Firefox format
+                const url = new URL(proxyUrl);
+                proxyServer = `${url.protocol}//${url.host}`;
+                log.info(`🌐 Using proxy: ${proxyServer.substring(0, 30)}...`);
+            }
+        }
 
         browser = await firefox.launch({
             headless: true,
+            proxy: proxyServer ? { server: proxyServer } : undefined,
         });
 
         const context = await browser.newContext({
@@ -168,16 +185,35 @@ Actor.main(async () => {
 
             try {
                 await page.goto(searchUrl, {
-                    waitUntil: 'domcontentloaded',
-                    timeout: 60000
+                    waitUntil: 'load',
+                    timeout: 90000
                 });
 
-                // Wait for window.apResp to populate
+                // Wait for window.apResp to populate with increased timeout
                 log.info('⏳ Waiting for job data to load...');
-                await page.waitForFunction(
-                    () => window.apResp && window.apResp.jobs && window.apResp.jobs.basic && window.apResp.jobs.basic.length > 0,
-                    { timeout: 30000 }
-                );
+                try {
+                    await page.waitForFunction(
+                        () => window.apResp && window.apResp.jobs && window.apResp.jobs.basic && window.apResp.jobs.basic.length > 0,
+                        { timeout: 45000 }
+                    );
+                } catch (waitErr) {
+                    // Try scrolling to trigger lazy load
+                    log.info('🔄 Scrolling to trigger data load...');
+                    await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+                    await page.waitForTimeout(3000);
+
+                    // Check again
+                    const hasData = await page.evaluate(() =>
+                        window.apResp && window.apResp.jobs && window.apResp.jobs.basic && window.apResp.jobs.basic.length > 0
+                    );
+
+                    if (!hasData) {
+                        log.warning(`Page ${pageNum}: No job data after scroll`);
+                        offset += JOBS_PER_PAGE;
+                        pageNum++;
+                        continue;
+                    }
+                }
 
                 // Extract jobs from window.apResp
                 const jobData = await page.evaluate(() => {

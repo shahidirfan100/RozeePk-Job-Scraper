@@ -1,7 +1,7 @@
 {
     "name": "rozeepk-jobs-scraper",
-    "version": "2.1.0",
-    "description": "Fast RozeePk jobs scraper using Playwright with direct API fetching.",
+    "version": "2.2.0",
+    "description": "Fast RozeePk jobs scraper using Playwright Firefox with direct API fetching.",
     "type": "module",
     "dependencies": {
         "apify": "^3.5.2",
@@ -16,6 +16,7 @@
     },
     "scripts": {
         "start": "node src/main.js",
+        "postinstall": "npx playwright install firefox",
         "format": "prettier --write .",
         "format:check": "prettier --check .",
         "lint": "eslint",

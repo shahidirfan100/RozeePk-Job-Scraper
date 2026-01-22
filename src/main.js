@@ -1,17 +1,17 @@
 import { Actor, log } from 'apify';
 import { Dataset } from 'crawlee';
-import { chromium } from 'playwright';
+import { firefox } from 'playwright';
 
-// ------Constants -----------------
+// ----------------- Constants -----------------
 
 const BASE_URL = 'https://www.rozee.pk';
 const SEARCH_API_URL = `${BASE_URL}/services/job/jobSearch`;
 const JOBS_PER_PAGE = 20;
 
 const USER_AGENTS = [
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:121.0) Gecko/20100101 Firefox/121.0',
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:147.0) Gecko/20100101 Firefox/147.0',
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 15.7; rv:147.0) Gecko/20100101 Firefox/147.0',
+    'Mozilla/5.0 (X11; Linux x86_64; rv:147.0) Gecko/20100101 Firefox/147.0',
 ];
 
 const getRandomUserAgent = () => USER_AGENTS[Math.floor(Math.random() * USER_AGENTS.length)];
@@ -99,51 +99,39 @@ Actor.main(async () => {
     const proxyConfig = await Actor.createProxyConfiguration(proxyConfiguration);
     const proxyUrl = proxyConfig ? await proxyConfig.newUrl() : null;
 
-    log.info(`🚀 RozeePk API Scraper | target=${RESULTS_WANTED}, keyword="${keyword || 'all'}", location="${locationFilter || 'all'}"`);
+    log.info(`🚀 RozeePk Firefox Scraper | target=${RESULTS_WANTED}, keyword="${keyword || 'all'}", location="${locationFilter || 'all'}"`);
 
     let browser;
     try {
-        // ===== STEP 1: Launch stealth browser =====
-        log.info('🌐 Launching stealth browser...');
+        // ===== STEP 1: Launch Firefox browser =====
+        log.info('🦊 Launching Firefox browser...');
 
-        browser = await chromium.launch({
+        browser = await firefox.launch({
             headless: true,
-            args: [
-                '--no-sandbox',
-                '--disable-dev-shm-usage',
-                '--disable-blink-features=AutomationControlled',
-                '--disable-features=IsolateOrigins,site-per-process',
-                '--disable-web-security',
-                '--no-first-run',
-                '--disable-extensions',
-            ],
         });
 
         const context = await browser.newContext({
             userAgent: getRandomUserAgent(),
             viewport: { width: 1366, height: 768 },
             proxy: proxyUrl ? { server: proxyUrl } : undefined,
-            bypassCSP: true,
             ignoreHTTPSErrors: true,
             extraHTTPHeaders: {
                 'Accept-Language': 'en-US,en;q=0.9',
             },
         });
 
-        // Remove webdriver detection
-        await context.addInitScript(() => {
-            Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
-            Object.defineProperty(navigator, 'plugins', { get: () => [1, 2, 3, 4, 5] });
-            Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en'] });
-            window.chrome = { runtime: {} };
-        });
-
         const page = await context.newPage();
 
-        // Block heavy resources for speed (keep stylesheets for page load)
+        // Block heavy resources for speed
         await page.route('**/*', (route) => {
             const type = route.request().resourceType();
-            if (['image', 'media', 'font'].includes(type)) {
+            const url = route.request().url();
+
+            if (['image', 'font', 'media'].includes(type) ||
+                url.includes('google-analytics') ||
+                url.includes('googletagmanager') ||
+                url.includes('facebook') ||
+                url.includes('doubleclick')) {
                 return route.abort();
             }
             return route.continue();
@@ -153,7 +141,7 @@ Actor.main(async () => {
         const searchKw = keyword?.trim() || 'all';
         let rzTkn = '';
 
-        // Try to load search page first, fall back to homepage if it fails
+        // Try multiple URLs to get token
         const urlsToTry = [
             `${BASE_URL}/job/jsearch/q/${encodeURIComponent(searchKw)}/fc/1`,
             `${BASE_URL}/`,
@@ -169,7 +157,7 @@ Actor.main(async () => {
                 });
                 await page.waitForTimeout(3000);
 
-                // Extract rzTkn token from page using page.content() to avoid null errors
+                // Extract rzTkn token using page.content()
                 const pageContent = await page.content();
                 const match = pageContent.match(/rzTkn\s*[:=]\s*['"]([^'"]+)['"]/);
                 rzTkn = match ? match[1] : '';

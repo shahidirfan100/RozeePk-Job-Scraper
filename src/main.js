@@ -1,6 +1,5 @@
 import { Actor, log } from 'apify';
 import { PlaywrightCrawler, Dataset } from 'crawlee';
-import { firefox } from 'playwright';
 
 // ----------------- Constants -----------------
 
@@ -124,17 +123,65 @@ const allJobs = [];
 const seenJobIds = new Set();
 
 const crawler = new PlaywrightCrawler({
+    // Use default Chromium with stealth settings
     launchContext: {
-        launcher: firefox,
         launchOptions: {
             headless: true,
+            args: [
+                '--no-sandbox',
+                '--disable-dev-shm-usage',
+                '--disable-blink-features=AutomationControlled',
+                '--disable-features=IsolateOrigins,site-per-process',
+                '--no-first-run',
+                '--disable-extensions',
+            ],
         },
     },
     proxyConfiguration: proxyConfig,
-    maxConcurrency: 1, // One at a time to maintain order
+    maxConcurrency: 1,
     maxRequestRetries: 2,
     navigationTimeoutSecs: 90,
     requestHandlerTimeoutSecs: 120,
+
+    // Add browser stealth patches
+    browserPoolOptions: {
+        preLaunchHooks: [
+            async (pageId, launchContext) => {
+                // Make sure we use the stealth settings
+                launchContext.launchOptions = launchContext.launchOptions || {};
+            },
+        ],
+        postPageCreateHooks: [
+            async (page) => {
+                // Apply stealth patches
+                await page.addInitScript(() => {
+                    // Hide webdriver
+                    Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+
+                    // Add plugins
+                    Object.defineProperty(navigator, 'plugins', {
+                        get: () => [1, 2, 3, 4, 5]
+                    });
+
+                    // Set languages
+                    Object.defineProperty(navigator, 'languages', {
+                        get: () => ['en-US', 'en']
+                    });
+
+                    // Add chrome object
+                    window.chrome = { runtime: {} };
+
+                    // Override permissions
+                    const originalQuery = window.navigator.permissions.query;
+                    window.navigator.permissions.query = (parameters) => (
+                        parameters.name === 'notifications' ?
+                            Promise.resolve({ state: Notification.permission }) :
+                            originalQuery(parameters)
+                    );
+                });
+            },
+        ],
+    },
 
     // Block heavy resources
     preNavigationHooks: [
@@ -164,39 +211,69 @@ const crawler = new PlaywrightCrawler({
 
         log.info(`📄 Processing: ${request.url}`);
 
-        // Wait for window.apResp to populate
-        try {
-            await page.waitForFunction(
-                () => window.apResp && window.apResp.jobs && window.apResp.jobs.basic && window.apResp.jobs.basic.length > 0,
-                { timeout: 45000 }
-            );
-        } catch {
-            // Try scrolling to trigger lazy load
-            log.info('🔄 Scrolling to trigger data load...');
-            await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
-            await page.waitForTimeout(3000);
+        // Wait for page to fully load
+        await page.waitForTimeout(5000);
 
+        // Try multiple times to get data
+        let jobData = { jobs: [], total: 0 };
+
+        for (let attempt = 0; attempt < 3; attempt++) {
+            // Try to get data from window.apResp
             const hasData = await page.evaluate(() =>
                 window.apResp && window.apResp.jobs && window.apResp.jobs.basic && window.apResp.jobs.basic.length > 0
             );
 
-            if (!hasData) {
-                log.warning(`No job data found on: ${request.url}`);
-                return;
+            if (hasData) {
+                jobData = await page.evaluate(() => ({
+                    jobs: window.apResp.jobs.basic,
+                    total: window.apResp.numFound || window.apResp.jobs.basic.length
+                }));
+                break;
+            }
+
+            // Try scrolling and waiting
+            log.info(`🔄 Attempt ${attempt + 1}: Scrolling to trigger data load...`);
+            await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+            await page.waitForTimeout(3000);
+        }
+
+        if (!jobData.jobs || jobData.jobs.length === 0) {
+            // Try alternative: scrape from DOM
+            log.info('📋 Trying DOM extraction fallback...');
+
+            const domJobs = await page.evaluate(() => {
+                const jobCards = document.querySelectorAll('[class*="job-card"], [class*="job-listing"], [data-jid], .rz-list-view');
+                const jobs = [];
+
+                jobCards.forEach((card) => {
+                    const jid = card.getAttribute('data-jid') || card.getAttribute('jid');
+                    const titleEl = card.querySelector('h2, h3, [class*="title"], .rz-gtm-title');
+                    const companyEl = card.querySelector('[class*="company"], .rz-gtm-company');
+                    const locationEl = card.querySelector('[class*="location"], [class*="city"]');
+
+                    if (titleEl || jid) {
+                        jobs.push({
+                            jid: jid || '',
+                            title: titleEl?.textContent?.trim() || '',
+                            company: companyEl?.textContent?.trim() || '',
+                            city: locationEl?.textContent?.trim() || '',
+                        });
+                    }
+                });
+
+                return jobs;
+            });
+
+            if (domJobs.length > 0) {
+                log.info(`📋 Found ${domJobs.length} jobs from DOM`);
+                jobData = { jobs: domJobs, total: domJobs.length };
             }
         }
 
-        // Extract jobs from window.apResp
-        const jobData = await page.evaluate(() => {
-            const apResp = window.apResp;
-            if (!apResp || !apResp.jobs || !apResp.jobs.basic) {
-                return { jobs: [], total: 0 };
-            }
-            return {
-                jobs: apResp.jobs.basic,
-                total: apResp.numFound || apResp.jobs.basic.length
-            };
-        });
+        if (!jobData.jobs || jobData.jobs.length === 0) {
+            log.warning(`No job data found on: ${request.url}`);
+            return;
+        }
 
         log.info(`📊 Found ${jobData.jobs.length} jobs on page (total available: ${jobData.total})`);
 
@@ -205,10 +282,10 @@ const crawler = new PlaywrightCrawler({
         for (const job of jobData.jobs) {
             if (allJobs.length >= RESULTS_WANTED) break;
 
-            const jobId = String(job.jid || job.id);
+            const jobId = String(job.jid || job.id || job.title);
             if (seenJobIds.has(jobId)) continue;
 
-            // Apply location filter if specified
+            // Apply location filter
             if (locationFilter?.trim()) {
                 const jobLocation = (job.city || job.location || '').toLowerCase();
                 if (!jobLocation.includes(locationFilter.toLowerCase())) {
@@ -217,7 +294,7 @@ const crawler = new PlaywrightCrawler({
             }
 
             const parsed = parseJobFromApResp(job);
-            if (parsed.title && parsed.job_id) {
+            if (parsed.title) {
                 seenJobIds.add(jobId);
                 allJobs.push(parsed);
                 addedCount++;

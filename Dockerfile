@@ -1,5 +1,5 @@
-# Specify the base Docker image with Playwright + Firefox
-FROM apify/actor-node-playwright-firefox:22-1.56.1
+# Use Chromium for better stealth support
+FROM apify/actor-node-playwright-chrome:22-1.56.1
 
 # Check preinstalled packages
 RUN npm ls crawlee apify puppeteer playwright

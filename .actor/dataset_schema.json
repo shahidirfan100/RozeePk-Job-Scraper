@@ -6,12 +6,13 @@
       "title": "Overview",
       "transformation": {
         "fields": [
+          "job_id",
           "title",
           "company",
-          "category",
           "location",
           "salary",
           "contract_type",
+          "experience",
           "date_posted",
           "url"
         ]
@@ -27,10 +28,6 @@
             "label": "Company",
             "format": "text"
           },
-          "category": {
-            "label": "Category",
-            "format": "text"
-          },
           "location": {
             "label": "Location",
             "format": "text"
@@ -43,8 +40,16 @@
             "label": "Contract Type",
             "format": "text"
           },
+          "experience": {
+            "label": "Experience",
+            "format": "text"
+          },
           "date_posted": {
             "label": "Posted",
+            "format": "text"
+          },
+          "job_id": {
+            "label": "Job ID",
             "format": "text"
           },
           "url": {

@@ -1,7 +1,8 @@
 {
   "actorSpecification": 1,
   "name": "rozeepk-jobs-scraper",
-  "version": "2.3.0",
+  "generatedBy": "gpt-5-codex",
+  "version": "1.0",
   "buildTag": "latest",
   "dockerfile": "./Dockerfile",
   "readme": "./README.md",

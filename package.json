@@ -4,9 +4,10 @@
     "description": "Fast RozeePk jobs scraper with rich structured output for market and hiring analysis.",
     "type": "module",
     "dependencies": {
-        "apify": "^3.6.0",
+        "apify": "^3.7.0",
         "crawlee": "^3.16.0",
-        "got-scraping": "^4.2.1"
+        "got-scraping": "^4.2.1",
+        "tough-cookie": "^5.1.2"
     },
     "devDependencies": {
         "@apify/eslint-config": "^1.0.0",

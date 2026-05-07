@@ -82,3 +82,19 @@ Selected winner: `POST /services/job/jobSearch` (score 90).
 - Previous mapped field count: ~13
 
 This API clearly extends dataset depth while remaining fast and stable for QA runs.
+
+## Runtime Strategy
+
+- Primary flow: one HTML bootstrap request to `GET /job/jsearch/q/<keyword>` to obtain `rzTkn`, cookies, and the first embedded payload
+- Pagination flow: sequential `POST /services/job/jobSearch` requests with the same cookie jar and token
+- Pagination param: `filters[fpn]` in steps of `20`
+- Blocking avoidance:
+  - keep requests sequential instead of queued/concurrent
+  - preserve the same cookie jar for bootstrap + API pagination
+  - add Firefox-like headers, `Origin`, `Referer`, and `X-Requested-With`
+  - rotate proxy/session and refresh `rzTkn` if a page returns `403`, `429`, or challenge HTML
+
+## Rejected Approach
+
+- `CheerioCrawler` queue-based pagination against the same API was rejected because it caused intermittent `403` responses and early stop behavior on Rozee for some keywords.
+- Playwright Firefox fallback was reviewed but is not currently required because the API works with direct HTTP requests when the session, token, and pacing are handled correctly.

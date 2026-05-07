@@ -1,48 +1,133 @@
-import { Actor } from 'apify';
-import log from '@apify/log';
-import { Dataset, gotScraping } from 'crawlee';
+import { Actor, log } from 'apify';
+import { gotScraping } from 'got-scraping';
+import { CookieJar } from 'tough-cookie';
+
+await Actor.init();
 
 const BASE_URL = 'https://www.rozee.pk';
 const JOBS_PER_PAGE = 20;
-const OMITTED_FIELDS = new Set(['webId', 'skill_exact', 'skills_exact']);
-const DEFAULT_PROXY_CONFIGURATION = {
+const DEFAULT_RESULTS_WANTED = 20;
+const BLOCK_TEXT_PATTERNS = ['Just a moment...', 'challenge-running', 'Access denied'];
+
+const input = (await Actor.getInput()) || {};
+const {
+    keyword = '',
+    location: locationFilter = '',
+    results_wanted: rawResultsWanted = DEFAULT_RESULTS_WANTED,
+    proxyConfiguration: inputProxyConfig,
+} = input;
+
+const requestedKeyword = cleanText(keyword) || 'all';
+const normalizedLocationFilter = cleanText(locationFilter).toLowerCase();
+const resultsWanted = Number.isFinite(Number(rawResultsWanted))
+    ? Math.max(1, Number(rawResultsWanted))
+    : DEFAULT_RESULTS_WANTED;
+
+const proxyConfiguration = await Actor.createProxyConfiguration(inputProxyConfig || {
     useApifyProxy: true,
     apifyProxyGroups: ['RESIDENTIAL'],
+});
+
+const requestContext = {
+    proxyConfiguration,
+    proxyUrl: undefined,
+    cookieJar: new CookieJar(),
+    searchUrl: `${BASE_URL}/job/jsearch/q/${encodeURIComponent(requestedKeyword)}`,
+    rzTkn: '',
 };
 
-const cleanText = (value) => {
+log.info(`Starting RozeePk API scraper for keyword "${requestedKeyword}" with target ${resultsWanted}.`);
+
+const bootstrap = await loadBootstrap(requestContext, {
+    keyword: requestedKeyword,
+    forceNewIdentity: true,
+});
+
+const { initialPayload } = bootstrap;
+const totalAvailable = Number(initialPayload?.response?.numFound || 0);
+log.info(`Bootstrap ready. API reports ${totalAvailable || 'unknown'} total jobs for this query.`);
+
+const seenJobIds = new Set();
+let totalSaved = 0;
+
+const initialJobs = getJobsFromPayload(initialPayload);
+totalSaved += await pushJobs(initialJobs, {
+    seenJobIds,
+    normalizedLocationFilter,
+    resultsWanted,
+    totalSaved,
+});
+log.info(`Initial page saved ${totalSaved} jobs.`);
+
+for (let offset = JOBS_PER_PAGE; totalSaved < resultsWanted; offset += JOBS_PER_PAGE) {
+    if (totalAvailable > 0 && offset >= totalAvailable) {
+        log.info(`Reached site-reported end of results at offset ${offset}.`);
+        break;
+    }
+
+    await sleep(900 + Math.floor(Math.random() * 500));
+
+    const payload = await fetchApiPayload(requestContext, {
+        keyword: requestedKeyword,
+        offset,
+        referer: requestContext.searchUrl,
+    });
+
+    const jobs = getJobsFromPayload(payload);
+    if (jobs.length === 0) {
+        log.info(`No more jobs found at offset ${offset}.`);
+        break;
+    }
+
+    const savedCount = await pushJobs(jobs, {
+        seenJobIds,
+        normalizedLocationFilter,
+        resultsWanted,
+        totalSaved,
+    });
+
+    totalSaved += savedCount;
+    log.info(`Processed offset ${offset}: received ${jobs.length}, saved ${savedCount}, total ${totalSaved}/${resultsWanted}.`);
+
+    if (jobs.length < JOBS_PER_PAGE) {
+        log.info(`Last partial page reached at offset ${offset}.`);
+        break;
+    }
+}
+
+if (totalSaved < resultsWanted) {
+    log.info(`Finished with ${totalSaved} jobs because the API had no more matching results.`);
+} else {
+    log.info(`Finished with the requested ${totalSaved} jobs.`);
+}
+
+await Actor.exit();
+
+function cleanText(value) {
     if (value === null || value === undefined) return '';
     return String(value).replace(/\s+/g, ' ').replace(/\u00A0/g, ' ').trim();
-};
+}
 
-const htmlToText = (html) => {
+function htmlToText(html) {
     if (!html) return '';
-
     return cleanText(
         String(html)
             .replace(/<\s*br\s*\/?>/gi, '\n')
             .replace(/<\/\s*(p|div|li|h[1-6])\s*>/gi, '\n')
             .replace(/<[^>]+>/g, ' ')
-            .replace(/\n\s*\n+/g, '\n\n')
+            .replace(/\n\s*\n+/g, '\n\n'),
     );
-};
+}
 
-const parseNumber = (value, fallback) => {
-    const num = Number(value);
-    return Number.isFinite(num) && num > 0 ? num : fallback;
-};
-
-const normalizeLocation = (value) => {
-    if (!value) return '';
-
-    const chunks = String(value)
+function normalizeLocation(city, locationRaw) {
+    const combined = cleanText(`${city || ''} ${locationRaw || ''}`);
+    const chunks = combined
         .split(',')
         .map((part) => cleanText(part))
         .filter((part) => part && !part.includes('[object') && !/^\d+$/.test(part));
 
     const seen = new Set();
     const normalized = [];
-
     for (const part of chunks) {
         const key = part.toLowerCase();
         if (seen.has(key)) continue;
@@ -52,400 +137,257 @@ const normalizeLocation = (value) => {
     }
 
     return normalized.join(', ');
-};
+}
 
-const buildSearchUrl = (keyword) => {
-    const query = cleanText(keyword) || 'all';
-    return `${BASE_URL}/job/jsearch/q/${encodeURIComponent(query)}`;
-};
-
-const extractToken = (html) => {
-    const patterns = [
-        /var\s+rzTkn\s*=\s*["']([^"']+)["']/i,
-        /rzTkn\s*[:=]\s*["']([^"']+)["']/i,
-    ];
-
-    for (const pattern of patterns) {
-        const match = html.match(pattern);
-        if (match?.[1]) return cleanText(match[1]);
+function normalizeSkills(skillsValue) {
+    if (Array.isArray(skillsValue)) {
+        return skillsValue.map((skill) => cleanText(skill)).filter(Boolean);
     }
 
-    return null;
-};
-
-const extractJsonObjectAfterVariable = (html, variableName) => {
-    const markerRegex = new RegExp(`var\\s+${variableName}\\s*=\\s*`, 'i');
-    const markerMatch = markerRegex.exec(html);
-    if (!markerMatch) return null;
-
-    const markerIndex = markerMatch.index + markerMatch[0].length;
-    const firstBrace = html.indexOf('{', markerIndex);
-    if (firstBrace === -1) return null;
-
-    let depth = 0;
-    let inString = false;
-    let stringChar = '';
-    let escaped = false;
-
-    for (let i = firstBrace; i < html.length; i++) {
-        const ch = html[i];
-
-        if (inString) {
-            if (escaped) {
-                escaped = false;
-                continue;
-            }
-            if (ch === '\\') {
-                escaped = true;
-                continue;
-            }
-            if (ch === stringChar) {
-                inString = false;
-                stringChar = '';
-            }
-            continue;
-        }
-
-        if (ch === '"' || ch === "'") {
-            inString = true;
-            stringChar = ch;
-            continue;
-        }
-
-        if (ch === '{') depth++;
-        if (ch === '}') {
-            depth--;
-            if (depth === 0) {
-                return html.slice(firstBrace, i + 1);
-            }
-        }
+    if (typeof skillsValue === 'string') {
+        return skillsValue
+            .split(',')
+            .map((skill) => cleanText(skill))
+            .filter(Boolean);
     }
 
-    return null;
-};
+    return [];
+}
 
-const extractApResp = (html) => {
-    const jsonText = extractJsonObjectAfterVariable(html, 'apResp');
-    if (!jsonText) return null;
+function normalizeSalary(item) {
+    const min = Number(item.salaryNHide_exact);
+    const max = Number(item.salaryTHide_exact);
+    const hasMin = Number.isFinite(min) && min > 0;
+    const hasMax = Number.isFinite(max) && max > 0;
+    const currency = cleanText(item.currency_unit) || 'PKR';
 
-    try {
-        return JSON.parse(jsonText);
-    } catch (error) {
-        log.warning(`Failed to parse apResp JSON from HTML: ${error.message}`);
-        return null;
+    if (hasMin && hasMax && min !== max) {
+        return `${currency} ${min.toLocaleString()} - ${max.toLocaleString()}`;
     }
-};
 
-const getProxyUrl = async (proxyConfiguration, sessionId) => {
-    if (!proxyConfiguration) return undefined;
-
-    try {
-        return await proxyConfiguration.newUrl(sessionId);
-    } catch (error) {
-        log.warning(`Failed to generate proxy URL: ${error.message}`);
-        return undefined;
+    if (hasMin || hasMax) {
+        return `${currency} ${(hasMin ? min : max).toLocaleString()}`;
     }
-};
 
-const compactValue = (value) => {
+    return cleanText(item.salary);
+}
+
+function sanitizeValue(value) {
     if (value === null || value === undefined) return undefined;
 
     if (typeof value === 'string') {
-        const trimmed = cleanText(value);
-        return trimmed === '' ? undefined : trimmed;
+        const cleaned = cleanText(value);
+        return cleaned || undefined;
     }
 
     if (Array.isArray(value)) {
-        const compactedItems = value
-            .map((item) => compactValue(item))
-            .filter((item) => item !== undefined);
-
-        return compactedItems.length > 0 ? compactedItems : undefined;
+        const sanitizedArray = value
+            .map((entry) => sanitizeValue(entry))
+            .filter((entry) => entry !== undefined);
+        return sanitizedArray.length > 0 ? sanitizedArray : undefined;
     }
 
     if (typeof value === 'object') {
-        const compactedObject = {};
-
-        for (const [key, nestedValue] of Object.entries(value)) {
-            const compactedNested = compactValue(nestedValue);
-            if (compactedNested !== undefined) {
-                compactedObject[key] = compactedNested;
-            }
-        }
-
-        return Object.keys(compactedObject).length > 0 ? compactedObject : undefined;
+        const sanitizedEntries = Object.entries(value)
+            .map(([key, entryValue]) => [key, sanitizeValue(entryValue)])
+            .filter(([, entryValue]) => entryValue !== undefined);
+        return sanitizedEntries.length > 0 ? Object.fromEntries(sanitizedEntries) : undefined;
     }
 
     return value;
-};
+}
 
-const collectBaseFields = (item) => {
-    const record = {};
+function buildSourceFields(item) {
+    return Object.fromEntries(
+        Object.entries(item)
+            .map(([key, value]) => [key, sanitizeValue(value)])
+            .filter(([, value]) => value !== undefined),
+    );
+}
 
-    for (const [key, value] of Object.entries(item)) {
-        if (OMITTED_FIELDS.has(key)) continue;
-        if (value === null || value === undefined || value === '') continue;
-        record[key] = value;
-    }
+function mapJobRecord(item) {
+    const jobId = cleanText(item.jid || item.id || '');
+    const permaLink = cleanText(item.permaLink || item.rozeePermaLink || '');
+    const city = cleanText(item.city);
+    const location = normalizeLocation(city, item.location);
+    const descriptionHtml = item.description_raw || item.description || '';
+    const sourceFields = buildSourceFields(item);
 
-    return record;
-};
-
-const mapJobRecord = (item, locationFilter) => {
-    const base = collectBaseFields(item);
-
-    const jobId = String(item.jid || item.id || '');
-    const permaLink = item.permaLink || item.rozeePermaLink || '';
-    const url = permaLink ? `${BASE_URL}/${permaLink}` : `${BASE_URL}/job/view/${jobId}`;
-
-    const locationRaw = cleanText(item.city || item.location || (Array.isArray(item.city_exact) ? item.city_exact.join(', ') : ''));
-    const location = normalizeLocation(locationRaw);
-
-    if (locationFilter) {
-        const normalizedFilter = locationFilter.toLowerCase();
-        if (!location.toLowerCase().includes(normalizedFilter)) {
-            return null;
-        }
-    }
-
-    let salary = '';
-    if (item.salaryNHide_exact || item.salaryTHide_exact) {
-        const min = item.salaryNHide_exact;
-        const max = item.salaryTHide_exact;
-        const currency = cleanText(item.currency_unit) || 'PKR';
-        if (min && max && min !== max) {
-            salary = `${currency} ${Number(min).toLocaleString()} - ${Number(max).toLocaleString()}`;
-        } else if (min || max) {
-            salary = `${currency} ${Number(min || max).toLocaleString()}`;
-        }
-    } else if (item.salary) {
-        salary = cleanText(item.salary);
-    }
-
-    const record = {
-        ...base,
-        source: 'rozee.pk',
+    return {
+        ...sourceFields,
         job_id: jobId,
-        url,
-        title: cleanText(item.title || item.title_exact || ''),
-        company: cleanText(item.company || item.company_name || item.company_exact || ''),
+        url: permaLink ? `${BASE_URL}/${permaLink}` : `${BASE_URL}/job/view/${jobId}`,
+        title: cleanText(item.title || item.title_exact),
+        company: cleanText(item.company || item.company_name || item.company_exact),
         location,
-        salary,
-        contract_type: cleanText(item.type || item.type_exact || item.jobType || ''),
-        experience: cleanText(item.experience_text || item.experience || item.max_experience_text || ''),
-        skills: Array.isArray(item.skills) ? item.skills : [],
-        description_html: item.description_raw || item.description || null,
-        description_text: htmlToText(item.description_raw || item.description || ''),
-        date_posted: cleanText(item.created || item.displayDate || item.created_at || ''),
+        salary: normalizeSalary(item),
+        contract_type: cleanText(item.type || item.type_exact || item.jobType),
+        experience: cleanText(item.experience_text || item.experience || item.max_experience_text),
+        skills: normalizeSkills(item.skills || item.skills_exact || item.skill_exact),
+        description_html: descriptionHtml || undefined,
+        description_text: htmlToText(descriptionHtml),
+        date_posted: cleanText(item.created || item.displayDate || item.created_at),
         scraped_at: new Date().toISOString(),
     };
+}
 
-    return compactValue(record);
-};
+function matchesLocationFilter(record, normalizedFilter) {
+    if (!normalizedFilter) return true;
+    return cleanText(record.location).toLowerCase().includes(normalizedFilter);
+}
 
-const fetchSearchPageHtml = async ({ pageUrl, refererUrl, proxyUrl }) => {
-    const response = await gotScraping({
-        url: pageUrl,
-        method: 'GET',
-        proxyUrl,
-        headers: {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36',
-            Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-            'Accept-Language': 'en-US,en;q=0.9',
-            ...(refererUrl ? { Referer: refererUrl } : {}),
-        },
-        timeout: { request: 30000 },
-    });
+function getJobsFromPayload(payload) {
+    return payload?.response?.jobs?.basic || [];
+}
 
-    return response.body;
-};
+function isBlockResponse(bodyText) {
+    return BLOCK_TEXT_PATTERNS.some((pattern) => bodyText.includes(pattern));
+}
 
-const fetchJobsPage = async ({
-    searchUrl,
-    keyword,
-    offset,
-    token,
-    proxyUrl,
-}) => {
-    const body = new URLSearchParams({
-        jobType: 'Default',
-        'filters[q]': keyword || 'all',
-        'filters[fpn]': String(offset),
-        uid: '',
-        rzTkn: token,
-    }).toString();
+function extractBootstrapData(html) {
+    const rzTkn = html.match(/var\s+rzTkn\s*=\s*["']([^"']+)["']/i)?.[1];
+    const apRespText = html.match(/var\s+apResp\s*=\s*({.*?});/s)?.[1];
 
-    const response = await gotScraping({
-        url: `${BASE_URL}/services/job/jobSearch`,
-        method: 'POST',
-        proxyUrl,
-        headers: {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36',
-            Accept: 'application/json, text/javascript, */*; q=0.01',
-            'Accept-Language': 'en-US,en;q=0.9',
-            'X-Requested-With': 'XMLHttpRequest',
-            'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-            Referer: offset === 0 ? searchUrl : `${searchUrl}/fpn/${offset}`,
-        },
-        body,
-        timeout: { request: 30000 },
-    });
-
-    const bodyText = String(response.body || '');
-
-    try {
-        return JSON.parse(bodyText);
-    } catch {
-        const apResp = extractApResp(bodyText);
-        if (apResp?.response?.jobs?.basic) return apResp;
-
-        throw new Error(`Unexpected non-JSON response (${bodyText.slice(0, 120).replace(/\s+/g, ' ')})`);
+    if (!rzTkn) {
+        throw new Error('rzTkn not found in search page HTML.');
     }
-};
 
-const fetchJobsPageFromHtml = async ({ searchUrl, offset, proxyUrl }) => {
-    const pageUrl = offset === 0 ? searchUrl : `${searchUrl}/fpn/${offset}`;
-    const html = await fetchSearchPageHtml({
-        pageUrl,
-        refererUrl: searchUrl,
-        proxyUrl,
+    if (!apRespText) {
+        throw new Error('apResp not found in search page HTML.');
+    }
+
+    return {
+        rzTkn,
+        initialPayload: JSON.parse(apRespText),
+    };
+}
+
+async function rotateIdentity(context) {
+    context.cookieJar = new CookieJar();
+    context.proxyUrl = context.proxyConfiguration ? await context.proxyConfiguration.newUrl() : undefined;
+}
+
+async function sendRequest(context, options) {
+    return gotScraping({
+        cookieJar: context.cookieJar,
+        proxyUrl: context.proxyUrl,
+        http2: false,
+        throwHttpErrors: false,
+        retry: { limit: 0 },
+        timeout: { request: 30000 },
+        https: { rejectUnauthorized: true },
+        ...options,
+    });
+}
+
+async function loadBootstrap(context, { keyword: currentKeyword, forceNewIdentity = false }) {
+    if (forceNewIdentity || !context.proxyUrl) {
+        await rotateIdentity(context);
+    }
+
+    const response = await sendRequest(context, {
+        url: context.searchUrl,
+        headers: {
+            accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            'accept-language': 'en-US,en;q=0.9',
+            'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:147.0) Gecko/20100101 Firefox/147.0',
+        },
     });
 
-    return extractApResp(html);
-};
+    if (response.statusCode !== 200 || isBlockResponse(response.body)) {
+        throw new Error(`Bootstrap request blocked for keyword "${currentKeyword}" with status ${response.statusCode}.`);
+    }
 
-await Actor.init();
-
-const input = (await Actor.getInput()) || {};
-const {
-    keyword = '',
-    location = '',
-    results_wanted: resultsWantedRaw = 20,
-    proxyConfiguration,
-} = input;
-
-const resultsWanted = parseNumber(resultsWantedRaw, 20);
-const maxPages = Math.max(1, Math.ceil(resultsWanted / JOBS_PER_PAGE));
-const normalizedKeyword = cleanText(keyword);
-const searchKeyword = normalizedKeyword || 'all';
-const locationFilter = cleanText(location);
-
-log.info(`RozeePk scraper start | target=${resultsWanted} keyword="${searchKeyword}" location="${locationFilter || 'all'}" auto_pages=${maxPages}`);
-
-let proxyConfig;
-try {
-    proxyConfig = await Actor.createProxyConfiguration(proxyConfiguration || DEFAULT_PROXY_CONFIGURATION);
-} catch (error) {
-    log.warning(`Proxy initialization failed, continuing without proxy: ${error.message}`);
-    proxyConfig = undefined;
+    const bootstrapData = extractBootstrapData(response.body);
+    context.rzTkn = bootstrapData.rzTkn;
+    return bootstrapData;
 }
 
-const proxySessionId = proxyConfig
-    ? `rozee_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
-    : undefined;
-
-const searchUrl = buildSearchUrl(normalizedKeyword);
-const runProxyUrl = await getProxyUrl(proxyConfig, proxySessionId);
-
-let searchPageHtml = '';
-try {
-    searchPageHtml = await fetchSearchPageHtml({
-        pageUrl: searchUrl,
-        refererUrl: undefined,
-        proxyUrl: runProxyUrl,
-    });
-} catch (error) {
-    log.error(`Failed to fetch search page: ${error.message}`);
-    await Actor.exit();
+async function refreshBootstrap(context, keywordForLog, reason) {
+    log.warning(`Refreshing session after ${reason}.`);
+    return loadBootstrap(context, { keyword: keywordForLog, forceNewIdentity: true });
 }
 
-const token = extractToken(searchPageHtml) || '';
-const initialApResp = extractApResp(searchPageHtml);
-
-if (token) {
-    log.info('Token extracted. Using API mode.');
-} else {
-    log.warning('Could not extract rzTkn. Trying API mode without token, with HTML fallback enabled.');
-}
-
-const seenJobIds = new Set();
-let totalSaved = 0;
-
-for (let pageIndex = 0; pageIndex < maxPages; pageIndex++) {
-    if (totalSaved >= resultsWanted) break;
-
-    const offset = pageIndex * JOBS_PER_PAGE;
-
-    log.info(`Fetching page ${pageIndex + 1}/${maxPages} (offset=${offset})`);
-
-    let payload;
-    try {
-        payload = await fetchJobsPage({
-            searchUrl,
-            keyword: searchKeyword,
-            offset,
-            token,
-            proxyUrl: runProxyUrl,
+async function fetchApiPayload(context, { keyword: currentKeyword, offset, referer }) {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+        const response = await sendRequest(context, {
+            url: `${BASE_URL}/services/job/jobSearch`,
+            method: 'POST',
+            headers: {
+                accept: 'application/json, text/javascript, */*; q=0.01',
+                'accept-language': 'en-US,en;q=0.9',
+                'content-type': 'application/x-www-form-urlencoded; charset=UTF-8',
+                origin: BASE_URL,
+                referer,
+                'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:147.0) Gecko/20100101 Firefox/147.0',
+                'x-requested-with': 'XMLHttpRequest',
+            },
+            body: new URLSearchParams({
+                jobType: 'Default',
+                'filters[q]': currentKeyword,
+                'filters[fpn]': String(offset),
+                uid: '',
+                rzTkn: context.rzTkn,
+            }).toString(),
         });
-    } catch (error) {
-        log.warning(`API request failed at offset ${offset}: ${error.message}. Trying HTML fallback.`);
-        try {
-            payload = pageIndex === 0 && initialApResp
-                ? initialApResp
-                : await fetchJobsPageFromHtml({
-                    searchUrl,
-                    offset,
-                    proxyUrl: runProxyUrl,
-                });
-        } catch (fallbackError) {
-            log.error(`HTML fallback failed at offset ${offset}: ${fallbackError.message}`);
-            break;
+
+        const bodyText = response.body || '';
+        const blocked = response.statusCode === 403
+            || response.statusCode === 429
+            || bodyText.startsWith('<!DOCTYPE html>')
+            || isBlockResponse(bodyText);
+
+        if (!blocked) {
+            try {
+                return JSON.parse(bodyText);
+            } catch (error) {
+                throw new Error(`API response at offset ${offset} was not valid JSON: ${error.message}`);
+            }
         }
+
+        if (attempt === 2) {
+            throw new Error(`Rozee API stayed blocked at offset ${offset} after session refresh.`);
+        }
+
+        await refreshBootstrap(context, currentKeyword, `blocked API response at offset ${offset}`);
+        await sleep(1200);
     }
 
-    const jobs = payload?.response?.jobs?.basic || [];
-    const totalAvailable = payload?.response?.numFound || 0;
-
-    if (!Array.isArray(jobs) || jobs.length === 0) {
-        log.info('No more jobs returned by API; stopping pagination.');
-        break;
-    }
-
-    const pageBatch = [];
-    let added = 0;
-
-    for (const item of jobs) {
-        if (totalSaved >= resultsWanted) break;
-
-        const jobId = String(item.jid || item.id || item.permaLink || item.title || '');
-        if (!jobId || seenJobIds.has(jobId)) continue;
-
-        const mapped = mapJobRecord(item, locationFilter);
-        if (!mapped || !mapped.title) continue;
-
-        seenJobIds.add(jobId);
-        pageBatch.push(mapped);
-        totalSaved++;
-        added++;
-    }
-
-    if (pageBatch.length > 0) {
-        await Dataset.pushData(pageBatch);
-    }
-
-    log.info(`Page ${pageIndex + 1}: received=${jobs.length}, added=${added}, total=${totalSaved}/${resultsWanted}, available=${totalAvailable}`);
-
-    const reachedEnd = offset + jobs.length >= totalAvailable;
-    if (reachedEnd) {
-        log.info('Reached last available API page.');
-        break;
-    }
+    throw new Error(`Unexpected API retry flow at offset ${offset}.`);
 }
 
-if (totalSaved === 0) {
-    log.warning('No jobs scraped.');
-} else {
-    log.info(`Saved ${totalSaved} jobs to dataset.`);
+async function pushJobs(items, {
+    seenJobIds: seenIds,
+    normalizedLocationFilter: locationFilterText,
+    resultsWanted: maxResults,
+    totalSaved: currentTotal,
+}) {
+    const remaining = maxResults - currentTotal;
+    if (remaining <= 0) return 0;
+
+    const mappedJobs = [];
+    for (const item of items) {
+        const record = mapJobRecord(item);
+        const dedupeKey = record.job_id || record.url;
+
+        if (!dedupeKey || seenIds.has(dedupeKey)) continue;
+        if (!matchesLocationFilter(record, locationFilterText)) continue;
+
+        seenIds.add(dedupeKey);
+        mappedJobs.push(record);
+
+        if (mappedJobs.length >= remaining) break;
+    }
+
+    if (mappedJobs.length > 0) {
+        await Actor.pushData(mappedJobs);
+    }
+
+    return mappedJobs.length;
 }
 
-await Actor.exit();
+async function sleep(ms) {
+    return new Promise((resolve) => {
+        setTimeout(resolve, ms);
+    });
+}

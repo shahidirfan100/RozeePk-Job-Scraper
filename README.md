@@ -6,7 +6,8 @@ Extract comprehensive job listings from Rozee.pk with rich structured output for
 
 - **Rich Job Records** - Captures core job details plus extended listing metadata.
 - **Flexible Search** - Filter by keyword and optionally narrow by location text.
-- **Auto Pagination** - Automatically calculates pages from `results_wanted`.
+- **Requested Count Handling** - Continues paging until it saves the user’s requested count or exhausts the available matches.
+- **Stable Pagination** - Uses a single search session for deeper result collection.
 - **Clean Output** - Returns analysis-ready JSON with normalized convenience fields.
 - **QA-Friendly Defaults** - Ships with safe defaults for reliable automated runs.
 
@@ -32,7 +33,7 @@ Feed normalized job data into internal tools, dashboards, and scoring workflows.
 |-----------|------|----------|---------|-------------|
 | `keyword` | String | No | `"software engineer"` | Search keyword. Use broad terms for larger datasets. |
 | `location` | String | No | `""` | Optional location text filter (e.g., `Lahore`, `Karachi`). |
-| `results_wanted` | Integer | No | `20` | Maximum number of job records to save. |
+| `results_wanted` | Integer | No | `20` | Maximum number of job records to save. If fewer jobs exist, all available matches are returned. |
 | `proxyConfiguration` | Object | No | Residential enabled | Proxy settings for reliability and stability. |
 
 ---
@@ -166,7 +167,7 @@ Connect your dataset to:
 ## Frequently Asked Questions
 
 ### How many jobs can I collect?
-You can collect up to your configured `results_wanted`, subject to available results.
+The actor keeps collecting until it reaches your configured `results_wanted` or the site has no more matching jobs.
 
 ### Can I filter by city?
 Yes. Use the `location` field to keep only jobs matching your target location text.

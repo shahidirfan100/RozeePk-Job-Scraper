@@ -1,9 +1,10 @@
 {
   "actorSpecification": 1,
   "name": "rozeepk-jobs-scraper",
-  "generatedBy": "gpt-5-codex",
   "version": "1.0",
   "buildTag": "latest",
+  "minMemoryMbytes": 512,
+  "maxMemoryMbytes": 1024,
   "dockerfile": "./Dockerfile",
   "readme": "./README.md",
   "input": "./input_schema.json",

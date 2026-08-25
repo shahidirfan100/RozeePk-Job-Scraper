@@ -1,36 +1,21 @@
 import { readFile } from 'node:fs/promises';
 
 import { Actor, log } from 'apify';
-import { gotScraping } from 'got-scraping';
-import { CookieJar } from 'tough-cookie';
+import { Impit } from 'impit';
 
 await Actor.init();
 
 const BASE_URL = 'https://www.rozee.pk';
+const API_URL = `${BASE_URL}/services/job/jobSearch`;
 const JOBS_PER_PAGE = 20;
 const DEFAULT_RESULTS_WANTED = 20;
+const MAX_API_ATTEMPTS = 4;
+const REQUEST_TIMEOUT_MS = 30000;
 const BLOCK_TEXT_PATTERNS = ['Just a moment...', 'challenge-running', 'Access denied'];
-const MAX_BOOTSTRAP_ATTEMPTS = 5;
-const BROWSER_PROFILES = [
-    {
-        userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
-        secChUa: '"Chromium";v="136", "Google Chrome";v="136", "Not.A/Brand";v="99"',
-        secChUaMobile: '?0',
-        secChUaPlatform: '"Windows"',
-    },
-    {
-        userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
-        secChUa: '"Chromium";v="136", "Google Chrome";v="136", "Not.A/Brand";v="99"',
-        secChUaMobile: '?0',
-        secChUaPlatform: '"Linux"',
-    },
-    {
-        userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:138.0) Gecko/20100101 Firefox/138.0',
-        secChUa: undefined,
-        secChUaMobile: undefined,
-        secChUaPlatform: undefined,
-    },
-];
+const DUPLICATE_SOURCE_FIELDS = new Set(['description', 'description_raw']);
+
+let requestContext;
+let runError;
 
 try {
     const input = await loadInputWithFallback();
@@ -41,64 +26,52 @@ try {
         proxyConfiguration: inputProxyConfig,
     } = input;
 
-    const requestedKeyword = cleanText(keyword) || 'all';
+    const keywordInput = cleanText(keyword);
+    const requestedKeyword = keywordInput || 'all';
+    const apiKeyword = keywordInput.toLowerCase() === 'all' ? '' : keywordInput;
     const normalizedLocationFilter = cleanText(locationFilter).toLowerCase();
-    const resultsWanted = Number.isFinite(Number(rawResultsWanted))
-        ? Math.max(1, Number(rawResultsWanted))
+    const numericResultsWanted = Number(rawResultsWanted);
+    const resultsWanted = Number.isFinite(numericResultsWanted)
+        ? Math.max(1, Math.floor(numericResultsWanted))
         : DEFAULT_RESULTS_WANTED;
 
-    const proxyConfiguration = await Actor.createProxyConfiguration(inputProxyConfig || {
-        useApifyProxy: true,
-        apifyProxyGroups: ['RESIDENTIAL'],
-    });
+    const hasCustomProxyUrls = Array.isArray(inputProxyConfig?.proxyUrls) && inputProxyConfig.proxyUrls.length > 0;
+    let proxyConfiguration;
 
-    const requestContext = {
-        proxyConfiguration,
-        proxyUrl: undefined,
-        cookieJar: new CookieJar(),
-        searchUrl: '',
-        searchUrls: buildSearchUrlVariants(requestedKeyword),
-        rzTkn: '',
-        browserProfile: BROWSER_PROFILES[0],
-    };
-    requestContext.searchUrl = requestContext.searchUrls[0];
+    if (hasCustomProxyUrls || (inputProxyConfig?.useApifyProxy && Actor.isAtHome())) {
+        proxyConfiguration = await Actor.createProxyConfiguration(inputProxyConfig);
+    } else if (inputProxyConfig?.useApifyProxy && !Actor.isAtHome()) {
+        log.info('Local run detected: skipping Apify Proxy because no local proxy credentials were provided.');
+    }
+
+    requestContext = await createRequestContext(proxyConfiguration);
 
     log.info(`Starting RozeePk API scraper for keyword "${requestedKeyword}" with target ${resultsWanted}.`);
-
-    const bootstrap = await loadBootstrap(requestContext, {
-        keyword: requestedKeyword,
-        forceNewIdentity: true,
-    });
-
-    const { initialPayload } = bootstrap;
-    const totalAvailable = Number(initialPayload?.response?.numFound || 0);
-    log.info(`Bootstrap ready. API reports ${totalAvailable || 'unknown'} total jobs for this query.`);
+    if (requestContext.proxyUrl) {
+        log.info('Using the configured proxy for the direct JSON API session.');
+    } else {
+        log.info('Using direct cloud egress for the public JSON API.');
+    }
 
     const seenJobIds = new Set();
     let totalSaved = 0;
+    let totalAvailable;
 
-    const initialJobs = getJobsFromPayload(initialPayload);
-    totalSaved += await pushJobs(initialJobs, {
-        seenJobIds,
-        normalizedLocationFilter,
-        resultsWanted,
-        totalSaved,
-    });
-    log.info(`Initial page saved ${totalSaved} jobs.`);
-
-    for (let offset = JOBS_PER_PAGE; totalSaved < resultsWanted; offset += JOBS_PER_PAGE) {
-        if (totalAvailable > 0 && offset >= totalAvailable) {
+    for (let offset = 0; totalSaved < resultsWanted; offset += JOBS_PER_PAGE) {
+        if (Number.isFinite(totalAvailable) && totalAvailable > 0 && offset >= totalAvailable) {
             log.info(`Reached site-reported end of results at offset ${offset}.`);
             break;
         }
 
-        await sleep(900 + Math.floor(Math.random() * 500));
-
         const payload = await fetchApiPayload(requestContext, {
-            keyword: requestedKeyword,
+            keyword: apiKeyword,
             offset,
-            referer: requestContext.searchUrl,
         });
+
+        totalAvailable = getTotalAvailable(payload);
+        if (offset === 0) {
+            log.info(`API reports ${totalAvailable || 'no'} matching jobs for this query.`);
+        }
 
         const jobs = getJobsFromPayload(payload);
         if (jobs.length === 0) {
@@ -115,23 +88,20 @@ try {
 
         totalSaved += savedCount;
         log.info(`Processed offset ${offset}: received ${jobs.length}, saved ${savedCount}, total ${totalSaved}/${resultsWanted}.`);
-
-        if (jobs.length < JOBS_PER_PAGE) {
-            log.info(`Last partial page reached at offset ${offset}.`);
-            break;
-        }
     }
 
     if (totalSaved < resultsWanted) {
-        log.info(`Finished with ${totalSaved} jobs because the API had no more matching results.`);
+        log.info(`Finished with ${totalSaved} jobs because the API had no more matching results or the location filter excluded the remainder.`);
     } else {
         log.info(`Finished with the requested ${totalSaved} jobs.`);
     }
 } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    log.error(`Run ended with handled error: ${message}`);
-    log.exception(error, 'RozeePk scraper failed after retry attempts.');
+    runError = error instanceof Error ? error : new Error(String(error));
+    log.error(`RozeePk scraper failed: ${runError.message}`);
+    log.exception(runError, 'Run ended with an error after bounded recovery attempts.');
+    process.exitCode = 1;
 } finally {
+    if (requestContext) await closeRequestContext(requestContext);
     await Actor.exit();
 }
 
@@ -232,6 +202,7 @@ function sanitizeValue(value) {
 function buildSourceFields(item) {
     return Object.fromEntries(
         Object.entries(item)
+            .filter(([key]) => !DUPLICATE_SOURCE_FIELDS.has(key))
             .map(([key, value]) => [key, sanitizeValue(value)])
             .filter(([, value]) => value !== undefined),
     );
@@ -240,7 +211,7 @@ function buildSourceFields(item) {
 function mapJobRecord(item) {
     const jobId = cleanText(item.jid || item.id || '');
     const permaLink = cleanText(item.permaLink || item.rozeePermaLink || '');
-    const city = cleanText(item.city);
+    const city = cleanText(item.city || item.city_exact);
     const location = normalizeLocation(city, item.location);
     const descriptionHtml = item.description_raw || item.description || '';
     const sourceFields = buildSourceFields(item);
@@ -269,169 +240,147 @@ function matchesLocationFilter(record, normalizedFilter) {
 }
 
 function getJobsFromPayload(payload) {
-    return payload?.response?.jobs?.basic || [];
+    return Array.isArray(payload?.response?.jobs?.basic) ? payload.response.jobs.basic : [];
+}
+
+function getTotalAvailable(payload) {
+    const total = Number(payload?.response?.numFound);
+    return Number.isFinite(total) ? total : 0;
 }
 
 function isBlockResponse(bodyText) {
-    return BLOCK_TEXT_PATTERNS.some((pattern) => bodyText.includes(pattern));
+    const normalizedBody = String(bodyText).toLowerCase();
+    return BLOCK_TEXT_PATTERNS.some((pattern) => normalizedBody.includes(pattern.toLowerCase()));
 }
 
-function extractBootstrapData(html) {
-    const rzTkn = html.match(/var\s+rzTkn\s*=\s*["']([^"']+)["']/i)?.[1];
-    const apRespText = html.match(/var\s+apResp\s*=\s*({.*?});/s)?.[1];
+function isHtmlResponse(bodyText) {
+    return /^\s*<(?:!doctype\s+html|html\b)/i.test(String(bodyText));
+}
 
-    if (!rzTkn) {
-        throw new Error('rzTkn not found in search page HTML.');
-    }
-
-    if (!apRespText) {
-        throw new Error('apResp not found in search page HTML.');
-    }
-
+async function createRequestContext(proxyConfiguration) {
+    const proxyUrl = proxyConfiguration ? await proxyConfiguration.newUrl() : undefined;
     return {
-        rzTkn,
-        initialPayload: JSON.parse(apRespText),
+        proxyConfiguration,
+        proxyUrl,
+        client: createImpitClient(proxyUrl),
     };
 }
 
-async function rotateIdentity(context) {
-    context.cookieJar = new CookieJar();
-    context.proxyUrl = context.proxyConfiguration ? await context.proxyConfiguration.newUrl() : undefined;
-}
-
-async function sendRequest(context, options) {
-    return gotScraping({
-        cookieJar: context.cookieJar,
-        proxyUrl: context.proxyUrl,
-        http2: false,
-        throwHttpErrors: false,
-        retry: { limit: 0 },
-        timeout: { request: 30000 },
-        https: { rejectUnauthorized: true },
-        ...options,
+function createImpitClient(proxyUrl) {
+    return new Impit({
+        browser: 'chrome',
+        ignoreTlsErrors: true,
+        ...(proxyUrl ? { proxyUrl } : {}),
     });
 }
 
-async function loadBootstrap(context, { keyword: currentKeyword, forceNewIdentity = false }) {
-    const maxAttempts = forceNewIdentity ? MAX_BOOTSTRAP_ATTEMPTS : Math.max(2, MAX_BOOTSTRAP_ATTEMPTS - 2);
-    let lastError;
-
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-        await rotateIdentity(context);
-        context.browserProfile = BROWSER_PROFILES[(attempt - 1) % BROWSER_PROFILES.length];
-        context.searchUrl = context.searchUrls[(attempt - 1) % context.searchUrls.length];
-
-        const response = await sendRequest(context, {
-            url: context.searchUrl,
-            headers: buildBootstrapHeaders(context.browserProfile),
-        });
-
-        const blocked = response.statusCode !== 200 || isBlockResponse(response.body || '');
-        if (!blocked) {
-            try {
-                const bootstrapData = extractBootstrapData(response.body);
-                context.rzTkn = bootstrapData.rzTkn;
-                return bootstrapData;
-            } catch (error) {
-                lastError = new Error(`Bootstrap parse failed on attempt ${attempt}: ${error.message}`);
-                log.warning(lastError.message);
-            }
-        } else {
-            lastError = new Error(
-                `Bootstrap blocked for keyword "${currentKeyword}" on attempt ${attempt}/${maxAttempts} with status ${response.statusCode}.`,
-            );
-            log.warning(lastError.message);
-        }
-
-        if (attempt < maxAttempts) {
-            await sleep(900 + Math.floor(Math.random() * 600));
-        }
-    }
-
-    throw lastError || new Error(`Bootstrap failed for keyword "${currentKeyword}".`);
+async function closeRequestContext(context) {
+    context.client = null;
 }
 
-async function refreshBootstrap(context, keywordForLog, reason) {
-    log.warning(`Refreshing session after ${reason}.`);
-    return loadBootstrap(context, { keyword: keywordForLog, forceNewIdentity: true });
+async function rotateProxyClient(context) {
+    if (!context.proxyConfiguration) return;
+
+    context.proxyUrl = await context.proxyConfiguration.newUrl();
+    context.client = createImpitClient(context.proxyUrl);
 }
 
-async function fetchApiPayload(context, { keyword: currentKeyword, offset, referer }) {
-    for (let attempt = 1; attempt <= 2; attempt++) {
-        const response = await sendRequest(context, {
-            url: `${BASE_URL}/services/job/jobSearch`,
+async function sendRequest(context, body) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
+    try {
+        const response = await context.client.fetch(API_URL, {
             method: 'POST',
             headers: {
-                accept: 'application/json, text/javascript, */*; q=0.01',
-                'accept-language': 'en-US,en;q=0.9',
                 'content-type': 'application/x-www-form-urlencoded; charset=UTF-8',
-                origin: BASE_URL,
-                referer,
-                'user-agent': context.browserProfile.userAgent,
-                'x-requested-with': 'XMLHttpRequest',
-                ...(context.browserProfile.secChUa ? { 'sec-ch-ua': context.browserProfile.secChUa } : {}),
-                ...(context.browserProfile.secChUaMobile ? { 'sec-ch-ua-mobile': context.browserProfile.secChUaMobile } : {}),
-                ...(context.browserProfile.secChUaPlatform ? { 'sec-ch-ua-platform': context.browserProfile.secChUaPlatform } : {}),
             },
-            body: new URLSearchParams({
-                jobType: 'Default',
-                'filters[q]': currentKeyword,
-                'filters[fpn]': String(offset),
-                uid: '',
-                rzTkn: context.rzTkn,
-            }).toString(),
+            body,
+            redirect: 'follow',
+            signal: controller.signal,
         });
 
+        return {
+            statusCode: response.status,
+            body: await response.text(),
+        };
+    } finally {
+        clearTimeout(timeout);
+    }
+}
+
+async function fetchApiPayload(context, { keyword: currentKeyword, offset }) {
+    const body = new URLSearchParams({
+        jobType: 'Default',
+        'filters[q]': currentKeyword,
+        'filters[fpn]': String(offset),
+        uid: '',
+    }).toString();
+
+    for (let attempt = 1; attempt <= MAX_API_ATTEMPTS; attempt++) {
+        let response;
+        try {
+            response = await sendRequest(context, body);
+        } catch (error) {
+            if (attempt === MAX_API_ATTEMPTS) {
+                throw new Error(`API request at offset ${offset} failed: ${error.message}`);
+            }
+
+            const wait = attempt * 750;
+            log.warning(`API transport retry ${attempt}/${MAX_API_ATTEMPTS} at offset ${offset}; retrying in ${wait}ms.`);
+            await sleep(wait);
+            continue;
+        }
+
         const bodyText = response.body || '';
-        const blocked = response.statusCode === 403
+        const temporaryFailure = response.statusCode === 403
             || response.statusCode === 429
-            || bodyText.startsWith('<!DOCTYPE html>')
+            || response.statusCode >= 500
+            || isHtmlResponse(bodyText)
             || isBlockResponse(bodyText);
 
-        if (!blocked) {
+        if (!temporaryFailure && response.statusCode >= 200 && response.statusCode < 300) {
             try {
-                return JSON.parse(bodyText);
+                const payload = JSON.parse(bodyText);
+                if (!payload?.response || !Array.isArray(payload.response?.jobs?.basic)) {
+                    throw new Error('JSON response did not contain response.jobs.basic.');
+                }
+                return payload;
             } catch (error) {
-                throw new Error(`API response at offset ${offset} was not valid JSON: ${error.message}`);
+                if (attempt === MAX_API_ATTEMPTS) {
+                    throw new Error(`API response at offset ${offset} was not usable JSON: ${error.message}`);
+                }
+
+                log.warning(`API parse/schema retry ${attempt}/${MAX_API_ATTEMPTS} at offset ${offset}.`);
+                await recoverFromTemporaryFailure(context, attempt, offset, 'invalid JSON or schema');
+                continue;
             }
         }
 
-        if (attempt === 2) {
-            throw new Error(`Rozee API stayed blocked at offset ${offset} after session refresh.`);
+        if (attempt === MAX_API_ATTEMPTS) {
+            throw new Error(`Rozee API failed at offset ${offset} after ${MAX_API_ATTEMPTS} attempts (status ${response.statusCode}).`);
         }
 
-        await refreshBootstrap(context, currentKeyword, `blocked API response at offset ${offset}`);
-        await sleep(1200);
+        const reason = temporaryFailure ? `temporary response ${response.statusCode}` : `unexpected response ${response.statusCode}`;
+        log.warning(`API retry ${attempt}/${MAX_API_ATTEMPTS} at offset ${offset}: ${reason}.`);
+        await recoverFromTemporaryFailure(context, attempt, offset, reason);
     }
 
     throw new Error(`Unexpected API retry flow at offset ${offset}.`);
 }
 
-function buildBootstrapHeaders(browserProfile) {
-    return {
-        accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
-        'accept-language': 'en-US,en;q=0.9',
-        'cache-control': 'no-cache',
-        pragma: 'no-cache',
-        'upgrade-insecure-requests': '1',
-        'user-agent': browserProfile.userAgent,
-        ...(browserProfile.secChUa ? { 'sec-ch-ua': browserProfile.secChUa } : {}),
-        ...(browserProfile.secChUaMobile ? { 'sec-ch-ua-mobile': browserProfile.secChUaMobile } : {}),
-        ...(browserProfile.secChUaPlatform ? { 'sec-ch-ua-platform': browserProfile.secChUaPlatform } : {}),
-    };
-}
+async function recoverFromTemporaryFailure(context, attempt, offset, reason) {
+    if (context.proxyConfiguration) {
+        try {
+            await rotateProxyClient(context);
+            log.info(`Rotated the configured proxy session after ${reason} at offset ${offset}.`);
+        } catch (error) {
+            log.warning(`Proxy rotation failed at offset ${offset}: ${error.message}`);
+        }
+    }
 
-function buildSearchUrlVariants(keyword) {
-    const cleanedKeyword = cleanText(keyword) || 'all';
-    const encodedKeyword = encodeURIComponent(cleanedKeyword);
-    const plusKeyword = cleanedKeyword.trim().split(/\s+/).join('+');
-
-    return [
-        `${BASE_URL}/job/jsearch/q/${encodedKeyword}/`,
-        `${BASE_URL}/job/jsearch/q/${encodedKeyword}`,
-        `${BASE_URL}/job/jsearch/q/${plusKeyword}`,
-        `${BASE_URL}/job/jsearch/q/${plusKeyword}/`,
-    ];
+    const wait = attempt * 1000;
+    await sleep(wait);
 }
 
 async function pushJobs(items, {
@@ -489,3 +438,5 @@ async function loadInputWithFallback() {
 
     return {};
 }
+
+if (runError) process.exitCode = 1;

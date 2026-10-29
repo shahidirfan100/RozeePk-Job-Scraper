@@ -1,44 +1,42 @@
 {
-  "title": "RozeePk Jobs Scraper",
-  "description": "Scrape job listings from Rozee.pk with flexible search options.",
-  "type": "object",
-  "schemaVersion": 1,
-  "properties": {
-    "keyword": {
-      "title": "Keyword",
-      "type": "string",
-      "description": "Job search keyword (e.g., 'Software Engineer', 'Marketing Manager').",
-      "editor": "textfield",
-      "default": "software engineer",
-      "prefill": "software engineer"
+    "title": "RozeePk Jobs Scraper",
+    "description": "Collect job listings from Rozee.pk by keyword, with an optional city filter.",
+    "type": "object",
+    "schemaVersion": 1,
+    "properties": {
+        "keyword": {
+            "title": "Keyword",
+            "type": "string",
+            "description": "Job search keyword, for example 'Software Engineer' or 'Marketing Manager'.",
+            "editor": "textfield",
+            "default": "software engineer",
+            "prefill": "software engineer"
+        },
+        "location": {
+            "title": "Location",
+            "type": "string",
+            "description": "Keep only jobs whose location contains this text, for example 'Lahore', 'Karachi', or 'Islamabad'. Leave empty to keep every city.",
+            "editor": "textfield",
+            "default": ""
+        },
+        "results_wanted": {
+            "title": "Maximum Jobs",
+            "type": "integer",
+            "description": "Maximum number of jobs to save. The run stops earlier when Rozee has no more matches.",
+            "minimum": 1,
+            "maximum": 1000,
+            "default": 20,
+            "editor": "number"
+        },
+        "proxyConfiguration": {
+            "title": "Proxy Configuration",
+            "type": "object",
+            "description": "Apify Proxy is enabled by default because Rozee blocks direct requests from cloud servers. The actor switches to a residential session automatically if the default route is blocked.",
+            "editor": "proxy",
+            "default": {
+                "useApifyProxy": true
+            }
+        }
     },
-    "location": {
-      "title": "Location",
-      "type": "string",
-      "description": "Filter by city or region (e.g., 'Lahore', 'Karachi', 'Islamabad').",
-      "editor": "textfield",
-      "default": "",
-      "prefill": ""
-    },
-    "results_wanted": {
-      "title": "Maximum Jobs",
-      "type": "integer",
-      "description": "Maximum number of jobs to save. If fewer jobs exist, the actor returns all available matches.",
-      "minimum": 1,
-      "maximum": 1000,
-      "default": 20,
-      "prefill": 20,
-      "editor": "number"
-    },
-    "proxyConfiguration": {
-      "title": "Proxy Configuration",
-      "type": "object",
-      "description": "Proxy settings. Residential proxies recommended for best results.",
-      "editor": "proxy",
-      "default": {
-        "useApifyProxy": false
-      }
-    }
-  },
-  "required": []
+    "required": []
 }

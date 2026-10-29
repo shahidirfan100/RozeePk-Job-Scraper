@@ -1,124 +1,228 @@
-# API Discovery
+# API Discovery: Rozee.pk
 
-## Existing Actor Audit
+Last verified: 2026-10-29
 
-Current actor extracted these core fields from browser-loaded page data:
+Read this file first when a run fails. It records the request contract, the
+routes that were tested, and the checks that separate a real API change from a
+blocked network path.
 
-- `job_id`
-- `url`
-- `title`
-- `company`
-- `location`
-- `salary`
-- `contract_type`
-- `experience`
-- `skills`
-- `description_html`
-- `description_text`
-- `date_posted`
-- `scraped_at`
+## Why the previous build failed
 
-### Missing high-value fields
+The earlier actor sent the search request straight from the Apify cloud. Rozee
+sits behind Cloudflare, and that egress received a `403` with a challenge page
+on every attempt:
 
-Useful fields not consistently mapped before:
+```
+WARN API retry 1/4 at offset 0: temporary response 403.
+...
+ERROR Rozee API failed at offset 0 after 4 attempts (status 403).
+```
 
-- `applyBy`
-- `created_at`
-- `modified_at`
-- `industry_exact`
-- `careerLevel_Id`
-- `cityId_exact`
-- `provinceId_exact`
-- `countryId_exact`
-- `latlng`
-- `shift_id`
-- `min_degreeId_exact`
-- `sponsored`
-- `jobSource`
-- `whereFrom`
-- `seoKeywords`
-- `salaryNHide_exact`, `salaryTHide_exact`
-- `skills_exact`, `skill_exact`
-- company permalink/image metadata
-
-## Discovery Process
-
-1. URLScan domain search run for `rozee.pk` public scans.
-2. URLScan showed mostly third-party JSON calls for the tested pages.
-3. Live network inspection during pagination revealed first-party request:
-   - `POST https://www.rozee.pk/services/job/jobSearch`
-4. Direct Impit probes confirmed the endpoint returns stable JSON without browser bootstrap state, cookies, or a token.
-
-## Candidate Endpoint Ranking
-
-| Endpoint | JSON | Field Count | Auth | Pagination | Score |
-|---|---:|---:|---|---|---:|
-| `POST /services/job/jobSearch` | Yes (+30) | ~90/job (+25) | No auth required (+20) | `filters[fpn]` offset (+15) | **90** |
-| `GET /job/jsearch/q/...` (HTML with embedded object) | No direct JSON (+0) | High but embedded (+10) | None (+20) | URL path paging (+15) | 45 |
-
-Selected winner: `POST /services/job/jobSearch` (score 90).
-
----
+The same request returned `200` from a residential connection, so the endpoint
+itself was healthy. The failure was the route, not the request body. The current
+actor routes cloud runs through Apify Proxy and escalates to a residential
+session if the default proxy is blocked.
 
 ## Selected API
 
 - Endpoint: `https://www.rozee.pk/services/job/jobSearch`
 - Method: `POST`
-- Content-Type: `application/x-www-form-urlencoded`
-- Auth: None required in direct testing. The endpoint returned valid JSON without search-page cookies, `rzTkn`, `Origin`, `Referer`, or `X-Requested-With`.
-- Pagination: `filters[fpn]` in steps of 20 (`0, 20, 40, ...`)
-- Key request params:
-  - `jobType=Default`
-  - `filters[q]=<keyword>`; an empty value and `all` both returned the unfiltered listing set
-  - `filters[fpn]=<offset>`
-  - `uid=`
-- Required request header: `content-type: application/x-www-form-urlencoded; charset=UTF-8`
+- Body: `application/x-www-form-urlencoded; charset=UTF-8`
+- Auth: none
+- Cookies: none required
+- Pagination: `filters[fpn]` offset in steps of 20
 
-### Fields available (sample)
+Request body:
 
-`jid`, `permaLink`, `title`, `company`, `company_name`, `city`, `country`, `type`, `created`, `created_at`, `modified_at`, `applyBy`, `skills`, `skills_exact`, `experience_text`, `salaryNHide_exact`, `salaryTHide_exact`, `industry_exact`, `careerLevel_Id`, `cityId_exact`, `provinceId_exact`, `latlng`, `jobSource`, `whereFrom`, `sponsored`, `displayDate`, and many more.
+```
+jobType=Default
+filters[q]=<keyword>
+filters[fpn]=<offset>
+uid=
+```
 
-- Estimated field count per job record: ~90
-- Previous mapped field count: ~13
+The endpoint also receives `accept`, `origin`, and `referer` headers. Impit
+generates the browser headers and TLS fingerprint for the selected profile.
 
-This API clearly extends dataset depth while remaining fast and stable for QA runs.
+## Cloud route evidence
 
-## Verified Direct Request Flow
+Probe run on Apify infrastructure, 2026-10-29, same body and headers:
 
-The Cloudflare-protected HTML search route is not part of the production flow anymore. Direct testing showed that the JSON service is independently usable:
+| Route                                  | Status | Result                          |
+| -------------------------------------- | -----: | ------------------------------- |
+| Direct cloud egress                    |    403 | Cloudflare challenge page, 6 KB |
+| Apify Proxy, datacenter                |    200 | JSON, 20 jobs                   |
+| Apify Proxy, residential Pakistan      |    200 | JSON, 20 jobs                   |
+| Apify Proxy, residential United States |    200 | JSON, 20 jobs                   |
+| Apify Proxy, StaticUS3                 |    200 | JSON, 20 jobs                   |
 
-1. Create one `Impit` client with the Chrome TLS profile and reuse it for the run.
-2. Send a sequential `POST` to `/services/job/jobSearch` for offset `0`, then offsets `20, 40, ...`.
-3. Send only the form content type required by the endpoint. No browser bootstrap, `rzTkn`, cookies, `Origin`, `Referer`, or `X-Requested-With` is needed for the verified JSON response.
-4. Treat a valid `response.jobs.basic` array as success, including an empty array when `numFound` is zero.
-5. Apply the existing location filter locally after receiving each page, so pagination continues through all keyword matches instead of losing coverage.
+The direct request also failed with `origin`, `referer`, and
+`x-requested-with` added. Headers do not fix a blocked egress.
 
-### Request-pattern decisions
+## Impit profile audit
 
-- **Headers:** `content-type: application/x-www-form-urlencoded; charset=UTF-8` only. Impit supplies the coherent browser/TLS defaults; handwritten User-Agent, `sec-*`, language, and encoding headers were not added.
-- **Cookies/sessions:** No cookies or account session are required by this endpoint. One Impit instance and one configured proxy URL are reused for connection/session consistency.
-- **Query/body:** Preserve `jobType=Default`, `filters[q]`, `filters[fpn]`, and `uid`. Empty `filters[q]` and `filters[q]=all` both returned the broad listing set in direct tests.
-- **Order/concurrency:** Requests remain sequential because offsets are ordered and each page controls the stopping condition. No parallel requests are used.
-- **Pacing:** No delay is added to successful requests. The service naturally took approximately 10.7 seconds for ten direct pages in one 200-item probe. Backoff is only used after transport errors, `403`, `429`, `5xx`, HTML challenge bodies, or invalid JSON/schema.
-- **Recovery:** Up to four attempts are made per offset. If the user explicitly configured a proxy, a new proxy URL is requested only during recovery; direct cloud egress is otherwise left untouched.
-- **Desktop/mobile variants:** No mobile or app variant was selected. The canonical JSON service is richer and directly testable without a mobile-specific header profile.
+Every profile exposed by impit `0.14.7` was tested against the live endpoint
+through Apify Proxy. All 23 returned `200` with 20 jobs and the expected JSON.
 
-## Candidate Evidence Matrix
+| Profile      | Status | First request |
+| ------------ | -----: | ------------: |
+| `chrome`     |    200 |       2330 ms |
+| `chrome100`  |    200 |        983 ms |
+| `chrome101`  |    200 |       1027 ms |
+| `chrome104`  |    200 |        882 ms |
+| `chrome107`  |    200 |        777 ms |
+| `chrome110`  |    200 |       2600 ms |
+| `chrome116`  |    200 |        811 ms |
+| `chrome124`  |    200 |       1130 ms |
+| `chrome125`  |    200 |        866 ms |
+| `chrome131`  |    200 |       1350 ms |
+| `chrome136`  |    200 |       1613 ms |
+| `chrome142`  |    200 |       2376 ms |
+| `chrome151`  |    200 |       5233 ms |
+| `firefox`    |    200 |       4052 ms |
+| `firefox128` |    200 |       5010 ms |
+| `firefox133` |    200 |       5929 ms |
+| `firefox135` |    200 |       3944 ms |
+| `firefox144` |    200 |       1878 ms |
+| `okhttp`     |    200 |        791 ms |
+| `okhttp3`    |    200 |        650 ms |
+| `okhttp4`    |    200 |        899 ms |
+| `okhttp5`    |    200 |       2001 ms |
+| `ios18`      |    200 |       1098 ms |
 
-| Candidate | Direct result | Data marker/coverage | Pagination | Decision |
-|---|---|---|---|---|
-| `POST /services/job/jobSearch` | `200`, JSON, ~178 KB broad response | 20 jobs/page, ~90 source fields/job | `filters[fpn]` offset | **Selected** |
-| `GET /services/job/jobSearch` | `200`, JSON | Same broad 20-job response, but no keyword/body pagination contract | Not selected for search | Rejected as less explicit |
-| `/sitemap/jobs.xml` | `200`, XML | Current job URLs only | Sitemap traversal, no rich records | Useful fallback/discovery source |
-| `/job/detail/<id>` | `200`, HTML | Individual rich page, not a search page | Per-job only | Rejected for bulk collection |
-| `/job/jsearch/q/...` | `403`, Cloudflare HTML | No `rzTkn`/`apResp` | Unavailable in Cloud runs | Rejected |
-| `/jobs.php` | `403`, Cloudflare HTML | No job JSON | Unknown | Rejected |
-| `/search/<slug>` | `403`, Cloudflare HTML | No job JSON | Unknown | Rejected |
-| `m.rozee.pk`, `mobile.rozee.pk` | `200` redirect to canonical site | No distinct mobile payload | N/A | Rejected; mobile variant not proven |
-| `hiring.rozee.pk/services/job/loadSkillsByKW` | `200`, 20-byte JSON | No job records | N/A | Rejected |
+The first request in each series includes connection setup, so the timings are
+not a benchmark. The point is that no profile is rejected. The actor starts on
+`chrome` and rotates through `chrome136`, `firefox144`, `okhttp5`, and `ios18`
+only after a failed attempt.
 
-## Rejected Approach
+## Pagination and response shape
 
-- Patchright persistent Chrome bootstrap was removed after repeated Cloud runs returned `403` or `ERR_INVALID_AUTH_CREDENTIALS` before exposing `rzTkn`/`apResp`.
-- The previous token-and-cookie API replay was unnecessarily coupled to that blocked page and could not provide reliable Cloud coverage.
-- Queue-based/concurrent pagination was not used; the direct endpoint already provides normal throughput with ordered sequential requests and a shared connection pool.
+Successful response:
+
+```json
+{
+    "response": {
+        "numFound": 121,
+        "jobs": {
+            "basic": ["...20 job records..."],
+            "sponsored": []
+        },
+        "pageParams": { "q": "software engineer", "fpn": "0" },
+        "pageMeta": { "numFound": 121, "sponsoredNumFound": 0 },
+        "facets": ["..."]
+    }
+}
+```
+
+- `response.numFound` is the total for the keyword.
+- `filters[fpn]` accepts `0, 20, 40, ...`.
+- Offset `120` returned the final job for a 121 result search.
+- `response.jobs.sponsored` is a separate array. The actor merges `basic` and
+  `sponsored` and deduplicates by `jid`.
+- `response.facets` includes city, experience, job type, skills, career level,
+  industry, gender, and company facets. These are labels and counts, not filter
+  values.
+- `filters[fc]` expects a numeric city id, not a city name. `fc=1184` returned
+  Karachi jobs. `fc=Lahore` returned zero jobs. The actor filters by city text
+  after the response, so it does not depend on undocumented city ids.
+
+### Result count is the site's count
+
+The live search page embeds the same total as the API. On 2026-10-29,
+`https://www.rozee.pk/job/jsearch/q/admin` embedded `numFound: 67`, and the
+API returned `numFound: 67`. A run for `admin` with a target of 200 saved all
+67 jobs and stopped at offset 80 because `80 >= 67`. The target was not reached
+because the site has 67 matches for that exact term, not because the actor
+skipped pages.
+
+A broader term changes the count. `administration` returned `numFound: 205` in
+the same probe. If a user expects more jobs, the search term is the limit to
+check first.
+
+## Candidate matrix
+
+| Candidate                          | Result                                                       | Decision                    |
+| ---------------------------------- | ------------------------------------------------------------ | --------------------------- |
+| `POST /services/job/jobSearch`     | 200 JSON, 20 jobs per page, rich records                     | Selected                    |
+| `GET /services/job/jobSearch`      | 200 JSON, but ignores `filters[q]` and returns all 8982 jobs | Rejected for keyword search |
+| `https://mobapp.rozee.pk/`         | Redirects to the main site                                   | Rejected                    |
+| Unknown paths on `mobapp.rozee.pk` | Cloudflare challenge, no verified JSON route                 | Rejected                    |
+| `/job/jsearch/q/<keyword>`         | 403 challenge from cloud, HTML                               | Rejected                    |
+| `/sitemap/jobs.xml`                | 403 challenge from cloud                                     | Rejected                    |
+| `api.rozee.pk`                     | Redirects to `www.rozee.pk`                                  | Rejected                    |
+| `hiring.rozee.pk`                  | 200 HTML, no job JSON                                        | Rejected                    |
+| Patchright browser bootstrap       | Repeated 403 and auth errors                                 | Rejected                    |
+
+The canonical JSON service already accepts mobile TLS profiles (`okhttp`,
+`okhttp3`, `okhttp4`, `okhttp5`, `ios18`). A separate mobile host is not needed.
+
+## Failure playbook
+
+1. Read the failing run log and find the route label, attempt number, offset,
+   profile, HTTP status, and `cf-ray` header.
+2. If the response is `403` and the body contains `Just a moment`,
+   `challenge-platform`, or `cf_clearance`, the egress is blocked. Confirm that
+   Apify Proxy is enabled. On Apify Cloud the actor adds a datacenter route and
+   two residential routes automatically. If all routes fail, check the account's
+   proxy access before changing request code.
+3. If a `200` response is HTML, treat it as a challenge. The actor checks the
+   body markers before parsing JSON.
+4. If a `200` response is JSON without `response.jobs.basic` or
+   `response.jobs.sponsored`, the response shape changed. Inspect the top-level
+   keys and update `interpretResponse` and `mergeJobs` together.
+5. If the response is `429` or `403`, keep the `Retry-After` handling. The
+   actor makes 8 attempts across the proxy routes, waits up to 30 seconds
+   between blocked attempts, and rotates the proxy session and profile. A
+   transient block cleared after 75 seconds in testing, and this window covers
+   it. The warning includes the `cf-ray` value for diagnosis.
+6. If `response.jobs.basic` is empty and `numFound` is `0`, the search has no
+   matches. That is not a failure.
+7. If offset is greater than or equal to `numFound`, stop. Do not request more
+   pages.
+8. If page 0 fails after all attempts, the run exits with code 1. If a later
+   page fails, the actor keeps the jobs already saved and ends successfully.
+
+## Reproduce the request
+
+Local run:
+
+```
+apify run --purge
+```
+
+Cloud run:
+
+```
+apify push
+apify call rozeepk-jobs-scraper
+```
+
+Minimal request with impit:
+
+```js
+import { Impit } from 'impit';
+
+const client = new Impit({ browser: 'chrome', proxyUrl: '<proxy-url>' });
+const response = await client.fetch('https://www.rozee.pk/services/job/jobSearch', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+    body: new URLSearchParams({
+        jobType: 'Default',
+        'filters[q]': 'software engineer',
+        'filters[fpn]': '0',
+        uid: '',
+    }).toString(),
+});
+console.log(response.status, await response.text());
+```
+
+## Output contract
+
+Raw source fields are kept under their original names. The normalized fields
+are:
+
+`job_id`, `url`, `title`, `company`, `company_url`, `company_logo`, `location`,
+`city`, `country`, `latitude`, `longitude`, `salary`, `salary_min`,
+`salary_max`, `salary_currency`, `contract_type`, `experience`, `skills`,
+`description_html`, `description_text`, `date_posted`, `apply_by`,
+`is_sponsored`, `job_source`, `scraped_at`.

@@ -1,73 +1,78 @@
 {
-  "actorSpecification": 1,
-  "fields": {},
-  "views": {
-    "overview": {
-      "title": "Overview",
-      "transformation": {
-        "fields": [
-          "job_id",
-          "title",
-          "company",
-          "location",
-          "salary",
-          "contract_type",
-          "experience",
-          "skills",
-          "applyBy",
-          "date_posted",
-          "url"
-        ]
-      },
-      "display": {
-        "component": "table",
-        "properties": {
-          "title": {
-            "label": "Job Title",
-            "format": "text"
-          },
-          "company": {
-            "label": "Company",
-            "format": "text"
-          },
-          "location": {
-            "label": "Location",
-            "format": "text"
-          },
-          "salary": {
-            "label": "Salary",
-            "format": "text"
-          },
-          "contract_type": {
-            "label": "Contract Type",
-            "format": "text"
-          },
-          "experience": {
-            "label": "Experience",
-            "format": "text"
-          },
-          "skills": {
-            "label": "Skills",
-            "format": "array"
-          },
-          "applyBy": {
-            "label": "Apply By",
-            "format": "text"
-          },
-          "date_posted": {
-            "label": "Posted",
-            "format": "text"
-          },
-          "job_id": {
-            "label": "Job ID",
-            "format": "text"
-          },
-          "url": {
-            "label": "URL",
-            "format": "link"
-          }
+    "actorSpecification": 1,
+    "fields": {},
+    "views": {
+        "overview": {
+            "title": "Overview",
+            "transformation": {
+                "fields": [
+                    "job_id",
+                    "title",
+                    "company",
+                    "location",
+                    "salary",
+                    "contract_type",
+                    "experience",
+                    "skills",
+                    "apply_by",
+                    "date_posted",
+                    "is_sponsored",
+                    "url"
+                ]
+            },
+            "display": {
+                "component": "table",
+                "properties": {
+                    "title": {
+                        "label": "Job Title",
+                        "format": "text"
+                    },
+                    "company": {
+                        "label": "Company",
+                        "format": "text"
+                    },
+                    "location": {
+                        "label": "Location",
+                        "format": "text"
+                    },
+                    "salary": {
+                        "label": "Salary",
+                        "format": "text"
+                    },
+                    "contract_type": {
+                        "label": "Contract Type",
+                        "format": "text"
+                    },
+                    "experience": {
+                        "label": "Experience",
+                        "format": "text"
+                    },
+                    "skills": {
+                        "label": "Skills",
+                        "format": "array"
+                    },
+                    "apply_by": {
+                        "label": "Apply By",
+                        "format": "text"
+                    },
+                    "date_posted": {
+                        "label": "Posted",
+                        "format": "text"
+                    },
+                    "is_sponsored": {
+                        "label": "Sponsored",
+                        "format": "boolean"
+                    },
+                    "job_id": {
+                        "label": "Job ID",
+                        "format": "text"
+                    },
+                    "url": {
+                        "label": "URL",
+                        "format": "link"
+                    }
+                }
+            }
         }
-      }
     }
-  }
 }

@@ -1,12 +1,11 @@
 {
     "name": "rozeepk-jobs-scraper",
     "version": "1.0",
-    "description": "Fast RozeePk jobs scraper with rich structured output for market and hiring analysis.",
+    "description": "Rozee.pk job scraper with structured output for hiring and market analysis.",
     "type": "module",
     "dependencies": {
         "apify": "^3.7.2",
-        "crawlee": "^3.18.1",
-        "impit": "^0.14.3"
+        "impit": "^0.14.7"
     },
     "devDependencies": {
         "@apify/eslint-config": "^1.0.0",
@@ -20,7 +19,7 @@
         "format:check": "prettier --check .",
         "lint": "eslint",
         "lint:fix": "eslint --fix",
-        "test": "echo \"Error: oops, the Actor has no tests yet, sad!\" && exit 1"
+        "test": "echo \"Error: no tests yet\" && exit 1"
     },
     "author": "It's not you it's me",
     "license": "ISC"

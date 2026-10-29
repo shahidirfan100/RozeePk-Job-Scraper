@@ -1,226 +1,233 @@
 ## What does Rozee.pk Jobs Scraper do?
 
-Rozee.pk Jobs Scraper collects structured job listings from [ROZEE.PK](https://www.rozee.pk/) for recruitment research, hiring intelligence, salary analysis, and job-market monitoring in Pakistan. Enter a keyword, optionally add a location, and choose how many matching jobs to save.
+Rozee.pk Jobs Scraper collects public job listings from Rozee.pk, a major Pakistani job board, and saves them as structured rows in an Apify dataset. Enter a keyword such as `software engineer` or `data analyst`, optionally add a city, and the Actor returns job titles, companies, locations, salaries, skills, experience requirements, descriptions, posting dates, and direct job URLs. The result is a clean dataset for hiring research, salary checks, skills analysis, and job monitoring.
 
-Each dataset record combines the original listing metadata with convenient fields for analysis. Results can include the job title, employer, city, salary, employment type, experience, skills, formatted description, plain-text description, posting dates, application deadline, company metadata, category identifiers, and direct job URL.
+The Actor reads the same job data that Rozee publishes on its public search pages. It handles pagination automatically, removes duplicate listings, and stops when it reaches your result limit or the end of the search results.
 
 ## Why use Rozee.pk Jobs Scraper?
 
-- **Build hiring datasets** - Collect current Rozee.pk openings without manually copying listings into a spreadsheet.
-- **Search by role or skill** - Use terms such as `admin`, `software engineer`, `data analyst`, `marketing manager`, or `Python`.
-- **Filter by location** - Keep only records whose normalized location matches a city or region such as Lahore, Karachi, or Islamabad.
-- **Collect the requested volume** - The Actor continues through result pages until it reaches `results_wanted` or the source has no more matching jobs.
-- **Keep rich job context** - Review salary values, experience requirements, skills, company details, source tags, and listing dates when published.
-- **Use clean descriptions** - Records include `description_html` and `description_text`; redundant source description fields are not repeated.
-- **Support recurring research** - Schedule the same search to track new openings, hiring volume, salary signals, and changing skill demand.
-- **Export and integrate** - Download datasets or connect them to spreadsheets, databases, alerts, and internal applications through Apify.
+- Collect up to 1,000 matching jobs from a single keyword instead of copying listings by hand.
+- Each row carries the description, skills, salary range, experience text, company link, and apply-by date when Rozee publishes them.
+- Keep only Lahore, Karachi, Islamabad, or any other location text you need.
+- Run on a schedule to track new openings for a role, a city, or a hiring market.
+- Download the dataset as CSV, Excel, JSON, or XML, or read it through the Apify API.
+- Set a small limit for a quick sample or a larger limit for a full market snapshot.
 
 ## What data can you extract from Rozee.pk?
 
-The source does not publish every field for every job. Available values are kept, while missing values are omitted or left empty where the field is part of the normalized output.
+| Field              | Description                                    |
+| ------------------ | ---------------------------------------------- |
+| `job_id`           | Rozee job identifier                           |
+| `title`            | Job title                                      |
+| `company`          | Employer name                                  |
+| `company_url`      | Employer profile URL when available            |
+| `company_logo`     | Employer logo URL when available               |
+| `location`         | City and location text                         |
+| `city`             | City name                                      |
+| `country`          | Country name                                   |
+| `latitude`         | Job latitude when Rozee publishes coordinates  |
+| `longitude`        | Job longitude when Rozee publishes coordinates |
+| `salary`           | Salary text or formatted range                 |
+| `salary_min`       | Minimum salary when published                  |
+| `salary_max`       | Maximum salary when published                  |
+| `salary_currency`  | Salary currency, usually PKR                   |
+| `contract_type`    | Shift or job type text                         |
+| `experience`       | Required experience text                       |
+| `skills`           | Skill tags attached to the job                 |
+| `description_html` | Job description with original formatting       |
+| `description_text` | Plain text job description                     |
+| `date_posted`      | Posting date shown by Rozee                    |
+| `apply_by`         | Application deadline when published            |
+| `is_sponsored`     | Whether Rozee marks the listing as sponsored   |
+| `job_source`       | Internal or external job source                |
+| `url`              | Direct Rozee job URL                           |
+| `scraped_at`       | Time the row was collected                     |
 
-| Field | Type | Description |
-|-------|------|-------------|
-| `job_id` | String | Unique Rozee.pk listing identifier. |
-| `url` | String | Direct URL for the job listing. |
-| `title` | String | Published job title. |
-| `company` | String | Hiring company name. |
-| `location` | String | Normalized city or location text. |
-| `salary` | String | Human-readable salary or salary range when available. |
-| `contract_type` | String | Employment type, such as full-time or contract. |
-| `experience` | String | Experience requirement text. |
-| `skills` | Array | Skills associated with the listing. |
-| `description_html` | String | Formatted job description when available. |
-| `description_text` | String | Plain-text description for search, analysis, and indexing. |
-| `date_posted` | String | Displayed posting date. |
-| `applyBy` | String | Application deadline when published. |
-| `created_at` | String | Listing creation timestamp when available. |
-| `modified_at` | String | Last modification timestamp when available. |
-| `industry_exact` | Number | Source industry category identifier. |
-| `careerLevel_Id` | Number | Source career-level identifier. |
-| `cityId_exact` | Array | Source city identifiers. |
-| `provinceId_exact` | Array | Source province identifiers. |
-| `countryId_exact` | Number | Source country identifier. |
-| `latlng` | Array | Published latitude and longitude values when available. |
-| `jobSource` | String | Listing source classification. |
-| `whereFrom` | String | Source origin tag when available. |
-| `sponsored` | Boolean | Sponsored-listing indicator. |
-| `company_image` | String | Company image URL when published. |
-| `companyLink` | String | Company page reference when available. |
-| `scraped_at` | String | ISO timestamp for when the record was saved. |
-
-Additional non-empty listing metadata may be included when Rozee.pk publishes it. Redundant `description` and `description_raw` values are intentionally excluded because the normalized `description_html` and `description_text` fields provide the useful description formats without duplicate content.
+Rozee does not publish every field for every job. Empty salary, logo, deadline, or coordinate fields mean the employer did not provide that value.
 
 ## How to use Rozee.pk Jobs Scraper
 
-1. Open the Actor in Apify Console.
-2. Enter a job keyword, or use `all` for a broad collection.
-3. Add a location if you want to keep jobs for a specific city or region.
-4. Set `results_wanted` to the maximum number of records you need.
-5. Run the Actor and review the dataset preview.
-6. Download the results or connect the dataset to your recruiting, reporting, or data-enrichment workflow.
+1. Open the Actor on Apify Store.
+2. Enter a job keyword, for example `software engineer`.
+3. Optionally enter a city in the location field.
+4. Set the maximum number of jobs.
+5. Run the Actor and open the dataset when it finishes.
 
-Values supplied in the Apify run input take priority. The documented defaults are used only when a value is omitted. Pagination continues until the requested count is reached or the source result set ends, so a smaller final dataset means fewer matching jobs were available or the location filter excluded the remaining records.
+Apify Proxy is enabled by default. Rozee blocks direct requests from cloud servers, so the default route keeps normal runs working. If the default route is blocked, the Actor switches to another proxy session automatically.
 
 ## Input Parameters
 
-| Parameter | Type | Required | Default | Description |
-|-----------|------|----------|---------|-------------|
-| `keyword` | String | No | `software engineer` | Job title, skill, or search phrase. Use `all` or an empty value for broad results. |
-| `location` | String | No | Empty | Optional location text filter, such as `Lahore`, `Karachi`, `Islamabad`, or `Remote`. |
-| `results_wanted` | Integer | No | `20` | Maximum number of job records to save. The Actor stops at this count or when matching results end. |
-| `proxyConfiguration` | Object | No | Residential proxy enabled | Optional Apify Proxy settings. The input value is used when supplied. |
+| Parameter            | Type    | Required | Default             | Description                                 |
+| -------------------- | ------- | -------- | ------------------- | ------------------------------------------- |
+| `keyword`            | String  | No       | `software engineer` | Job search keyword                          |
+| `location`           | String  | No       | empty               | Keep jobs whose location contains this text |
+| `results_wanted`     | Integer | No       | `20`                | Maximum jobs to save, from 1 to 1,000       |
+| `proxyConfiguration` | Object  | No       | Apify Proxy         | Proxy settings for the run                  |
+
+The keyword field has a default so an empty run still produces a sample dataset. A keyword you enter always replaces the default.
+
+## Output Data
+
+| Field              | Type   | Description                 |
+| ------------------ | ------ | --------------------------- |
+| `job_id`           | String | Rozee job identifier        |
+| `title`            | String | Job title                   |
+| `company`          | String | Employer name               |
+| `location`         | String | City and location text      |
+| `salary`           | String | Salary text or range        |
+| `contract_type`    | String | Shift or job type           |
+| `experience`       | String | Required experience         |
+| `skills`           | Array  | Skill tags                  |
+| `description_text` | String | Plain text description      |
+| `description_html` | String | Description with formatting |
+| `date_posted`      | String | Posting date                |
+| `apply_by`         | String | Application deadline        |
+| `url`              | String | Direct job URL              |
+| `scraped_at`       | String | Collection timestamp        |
+
+The dataset also includes the raw Rozee fields, such as `industry_exact`, `cityId_exact`, `provinceId_exact`, `seoKeywords`, and `companyPermaLink`, for users who need the original source values.
 
 ## Usage Examples
 
-### Basic keyword search
+### Collect software engineering jobs
 
-Collect up to 20 software engineering jobs using the default broad location setting.
+Collect 20 current software engineering listings across Pakistan.
 
 ```json
 {
-  "keyword": "software engineer",
-  "location": "",
-  "results_wanted": 20
+    "keyword": "software engineer",
+    "results_wanted": 20
 }
 ```
 
-### City-filtered search
+### Collect jobs in one city
 
-Collect data analyst jobs and keep only records whose location contains Lahore.
+Keep only listings whose location contains Lahore.
 
 ```json
 {
-  "keyword": "data analyst",
-  "location": "Lahore",
-  "results_wanted": 50
+    "keyword": "software engineer",
+    "location": "Lahore",
+    "results_wanted": 50
 }
 ```
 
-### Broad collection
+### Build a larger market sample
 
-Collect up to 200 current jobs across the available Rozee.pk result set.
+Collect up to 500 marketing jobs for a broader hiring analysis.
 
 ```json
 {
-  "keyword": "all",
-  "location": "",
-  "results_wanted": 200
+    "keyword": "marketing manager",
+    "results_wanted": 500
+}
+```
+
+### Use your own proxy
+
+Provide your own proxy URLs when you do not want to use Apify Proxy.
+
+```json
+{
+    "keyword": "data analyst",
+    "results_wanted": 100,
+    "proxyConfiguration": {
+        "proxyUrls": ["http://user:password@proxy.example.com:8080"]
+    }
 }
 ```
 
 ## Sample Output
 
-This example shows the normalized fields and selected source metadata in one dataset item. Optional values depend on what the employer publishes.
-
 ```json
 {
-  "jid": "1869885",
-  "userid": "7020666880",
-  "title": "Admin Supervisor",
-  "type": "Full Time/Permanent",
-  "created": "Aug 18, 2026",
-  "created_at": "2026-08-18T12:50:09Z",
-  "modified_at": "2026-08-18T12:50:09Z",
-  "company": "Faisal Movers",
-  "industry_exact": 38,
-  "permaLink": "faisal-movers-admin-supervisor-jobs-1869885",
-  "jobSource": "external",
-  "whereFrom": "ROZEEGPT.AI",
-  "sponsored": false,
-  "applyBy": "2026-09-18T00:00:00Z",
-  "country": "Pakistan",
-  "countryId_exact": 79,
-  "city": "Islamabad",
-  "cityId_exact": [1180],
-  "provinceId_exact": [1],
-  "experience_text": "5 Years",
-  "salary": "PKR 70,000",
-  "job_id": "1869885",
-  "url": "https://www.rozee.pk/faisal-movers-admin-supervisor-jobs-1869885",
-  "location": "Islamabad",
-  "contract_type": "Full Time/Permanent",
-  "experience": "5 Years",
-  "skills": [],
-  "description_html": "The Admin Supervisor at Faisal Movers plays a pivotal role in overseeing daily administrative operations...",
-  "description_text": "The Admin Supervisor at Faisal Movers plays a pivotal role in overseeing daily administrative operations...",
-  "date_posted": "Aug 18, 2026",
-  "scraped_at": "2026-08-25T09:15:27.097Z"
+    "job_id": "1927657",
+    "title": "Level 1 IT Helpdesk Support Engineer",
+    "company": "Mushaaf IT",
+    "company_url": "https://www.rozee.pk/company/mushaaf-it",
+    "location": "Multiple Cities",
+    "city": "Multiple Cities",
+    "country": "Pakistan",
+    "latitude": 33.71612084,
+    "longitude": 73.06020856,
+    "salary": "PKR 50,000",
+    "salary_min": 50000,
+    "salary_max": 50000,
+    "salary_currency": "PKR",
+    "contract_type": "Full Time/Permanent",
+    "experience": "1 Year",
+    "skills": ["Remote Desktop Support", "Basic Networking", "Ticket Management"],
+    "description_text": "Mushaaf IT is seeking a motivated and customer-focused Level 1 IT Helpdesk Support Engineer to join our technical support team.",
+    "date_posted": "Oct 27, 2026",
+    "apply_by": "2026-11-26T00:00:00Z",
+    "is_sponsored": false,
+    "job_source": "external",
+    "url": "https://www.rozee.pk/mushaaf-it-level-1-it-helpdesk-support-engineer-jobs-1927657",
+    "scraped_at": "2026-10-29T10:38:20.269Z"
 }
 ```
 
 ## Tips for Best Results
 
-- **Start with a focused keyword** - Specific searches such as `senior accountant` or `frontend developer` usually produce more relevant records.
-- **Use broad terms for volume** - Use `all` when you need a general snapshot of available openings.
-- **Set the location filter carefully** - Location matching uses the normalized city or location text returned by the source.
-- **Start with 20 records** - Inspect the first dataset before increasing `results_wanted` for a larger run.
-- **Use larger limits for market snapshots** - The Actor continues pagination until the requested count or the source result set ends.
-- **Keep recurring searches consistent** - Reusing the same keyword, location, and result limit makes trend comparisons easier.
-- **Expect optional fields** - Salary, skills, coordinates, company images, deadlines, and descriptions may not be present in every listing.
-- **Use proxy settings when needed** - The input schema includes Apify Proxy settings for runs that require proxy routing.
+- Use the job title employers use on Rozee. `software engineer` returns more matches than `coding jobs`.
+- A keyword search matches the terms Rozee indexes, not every job on the site. A broad word like `admin` can report fewer matches than the site's total inventory. Try `administration`, an exact title, or a city filter to widen the search.
+- Leave the location field empty for the widest result set, then filter the dataset by `city` if you need one city.
+- Start with 20 to 50 jobs while you check the output, then raise the limit for a full run.
+- Rozee caps a keyword search at the number of matching jobs it reports. A request for 500 jobs returns fewer rows when the keyword has fewer matches.
+- A location filter is applied after each page is received. A narrow city with few matches can return fewer rows than the requested limit.
+- Salaries and deadlines are often missing because employers do not publish them. Check several rows before judging the dataset.
+- Use a schedule when you need to track new postings over time. Compare runs by `job_id` to find new listings.
 
-## Integrations and Export Formats
+## Integrations
 
-- **Google Sheets** - Review, filter, and share hiring datasets.
-- **Airtable** - Build a searchable recruiting or employer database.
-- **Webhooks** - Send completed-run notifications to another service.
-- **Make or Zapier** - Trigger alerts, enrichment, and follow-up workflows.
-- **Apify API** - Start runs and read dataset items from your own application.
-- **JSON** - Use structured records in applications and data pipelines.
-- **CSV** - Analyze jobs in spreadsheet tools.
-- **Excel** - Share hiring reports with business teams.
-- **XML** - Support compatible data exchange workflows.
+- **Google Sheets** - Send job rows to a spreadsheet for review or sharing.
+- **Webhooks** - Trigger your own workflow after a run finishes.
+- **Make or Zapier** - Connect new job rows to a CRM, alert, or report.
+- **Apify API** - Read datasets from your own application or data pipeline.
+- **CSV and Excel** - Download a file for offline analysis.
 
 ## Frequently Asked Questions
 
-### Can I search Rozee.pk by keyword and location?
+### Can I scrape Rozee.pk jobs without an account?
 
-Yes. Set `keyword` and `location` to collect matching listings. The location value is applied after the source pages are collected, so pagination continues until the requested count is reached or all keyword results have been checked.
+Yes. The Actor collects public job listings and does not need a Rozee account, cookie, or API key.
 
-### Can I collect more than 20 jobs?
+### Can I export the dataset to CSV or Excel?
 
-Yes. Increase `results_wanted` up to the limit in the input schema. The Actor does not stop after a short page when more matching results may remain. It stops when the requested count is reached, the reported result set ends, or an empty page confirms there are no more results.
+Yes. Apify datasets can be downloaded as CSV, Excel, JSON, XML, and other supported formats.
 
-### What happens if fewer jobs are available?
+### Can I run this Actor on a schedule?
 
-The Actor returns every matching job it can collect. A final count below `results_wanted` means the source had fewer matching listings or the location filter excluded the remaining jobs.
+Yes. Create a schedule in Apify Console and choose an hourly, daily, or weekly interval. Each run adds a new dataset.
 
-### Are duplicate descriptions included?
+### Why are some salary fields empty?
 
-No. The output keeps `description_html` and `description_text` and omits the redundant `description` and `description_raw` source fields.
+Rozee only shows a salary when the employer publishes one. Many listings hide the range or show only a text value. The Actor keeps the text in `salary` and fills `salary_min` and `salary_max` only when numeric values exist.
 
-### Why are some fields empty or missing?
+### Why does the Actor return fewer jobs than I requested?
 
-Employers do not publish the same information for every listing. Missing salary, skills, coordinates, company images, deadlines, or descriptions normally reflect the source record.
+Rozee may have fewer matching jobs for the keyword, or the location filter may exclude listings from other cities. The Actor stops when the search ends instead of repeating the same pages.
 
-### Does the Actor remove duplicate jobs?
+### Can I search more than one keyword in one run?
 
-Yes. Listings are checked by job identifier or URL during a run so repeated records are not saved twice.
+One run uses one keyword. For several keywords, create a task or schedule for each keyword, or run the Actor several times with different inputs.
 
-### Can I schedule recurring Rozee.pk searches?
+### Does the Actor collect job descriptions?
 
-Yes. Create an Apify schedule to run the same keyword, location, and result limit hourly, daily, weekly, or on a custom interval.
+Yes. Each row includes `description_text` and `description_html` when Rozee publishes a description for the listing.
 
-### Can I export Rozee.pk data to CSV or Excel?
+### What happens if Rozee changes its page or data format?
 
-Yes. Apify datasets can be downloaded as JSON, CSV, Excel, XML, and other supported formats.
+The Actor validates the response before reading job fields and logs a clear warning when the shape changes. If a run fails, check the run log and the Actor's issue tracker.
 
-### Is it legal to collect Rozee.pk job data?
+### Is it legal to scrape Rozee.pk?
 
-Public data collection may be subject to Rozee.pk terms, privacy requirements, and applicable law. You are responsible for using the Actor lawfully, respecting access rules, and handling job information responsibly.
-
-## Related Actors
-
-- [Learn4Good Job Scraper](https://apify.com/shahidirfan/Learn4Good-Job-Scraper) - Collect worldwide job postings and career listings.
-- [Fast LinkedIn Job Scraper](https://apify.com/shahidirfan/Fast-LinkedIn-job-Scraper) - Collect structured LinkedIn job listings for hiring research.
-- [Reed Job Scraper](https://apify.com/shahidirfan/Reed-Job-Scraper) - Collect UK job listings with salary and employment metadata.
-- [SimplyHired Job Scraper](https://apify.com/shahidirfan/Simplyhired-Job-Scraper) - Collect SimplyHired listings by keyword and location.
+Scraping public web data can be legal, but rules differ by jurisdiction and by website terms. You are responsible for using the data lawfully and respecting Rozee's terms and privacy rules.
 
 ## Support
 
-For issues, feature requests, or questions about the dataset, use the Issues tab on the Actor page or contact the developer through Apify.
+For issues, feature requests, or custom Actor work, use the Issues tab on the Actor page or contact the developer through Apify.
 
 ## Legal Notice
 
-This Actor is intended for legitimate recruitment research, labor-market analysis, monitoring, and other responsible data workflows. Users are responsible for complying with Rozee.pk terms, applicable laws, privacy requirements, and data-use obligations.
+This Actor is designed for legitimate collection of publicly available job data. Users are responsible for complying with applicable laws, website terms, and privacy rules. Do not use the data for spam, unauthorized contact, or resale that violates Rozee's terms.

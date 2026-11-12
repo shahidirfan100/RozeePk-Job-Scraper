@@ -11,9 +11,12 @@ const DEFAULT_KEYWORD = 'software engineer';
 const DEFAULT_RESULTS_WANTED = 20;
 const MAX_RESULTS = 1000;
 const REQUEST_TIMEOUT_MS = 30000;
-const MAX_PAGE_ATTEMPTS = 8;
-const BLOCKED_BACKOFF_BASE_MS = 5000;
-const BLOCKED_BACKOFF_MAX_MS = 30000;
+const MAX_PAGE_ATTEMPTS = 5;
+// Cloudflare keeps a route blocked for about 90 s after a burst; 20 s is the
+// shortest spacing that stayed clean in testing (API_DISCOVERY.md).
+const BLOCKED_BACKOFF_BASE_MS = 20000;
+const BLOCKED_BACKOFF_MAX_MS = 45000;
+const PAGE_DELAY_MS = 20000;
 const TRANSPORT_BACKOFF_BASE_MS = 1000;
 const TRANSPORT_BACKOFF_MAX_MS = 15000;
 
@@ -98,6 +101,7 @@ try {
 
         offset += JOBS_PER_PAGE;
         if (offset >= MAX_RESULTS) break;
+        if (totalSaved < resultsWanted) await sleep(PAGE_DELAY_MS);
     }
 
     if (totalSaved === 0) {
@@ -144,26 +148,8 @@ function buildProxyPlan(proxyInput) {
         plan.push({ label, config });
     };
 
-    const customUrls = Array.isArray(proxyInput?.proxyUrls)
-        ? proxyInput.proxyUrls.filter((url) => typeof url === 'string' && url.trim())
-        : [];
-
-    if (customUrls.length > 0) {
-        addTier('custom proxy', { proxyUrls: customUrls });
-    } else if (proxyInput?.useApifyProxy) {
-        addTier('Apify Proxy', { ...proxyInput, useApifyProxy: true });
-    } else if (!Actor.isAtHome()) {
-        addTier('direct connection', null);
-    }
-
-    if (Actor.isAtHome()) {
-        // Direct cloud egress gets a Cloudflare 403, so Apify Proxy is added on cloud.
-        addTier('Apify Proxy', { useApifyProxy: true });
-    }
-
-    // Datacenter IPs can be challenged; residential is the next route when available.
-    const usesApifyProxy = plan.some((tier) => tier.config?.useApifyProxy);
-    if (usesApifyProxy) {
+    // Residential first: datacenter egress gets a Cloudflare 403 on this target.
+    const addApifyTiers = () => {
         addTier('residential proxy (Pakistan)', {
             useApifyProxy: true,
             apifyProxyGroups: ['RESIDENTIAL'],
@@ -174,6 +160,23 @@ function buildProxyPlan(proxyInput) {
             apifyProxyGroups: ['RESIDENTIAL'],
             apifyProxyCountry: 'US',
         });
+        addTier('Apify Proxy (datacenter)', { useApifyProxy: true });
+    };
+
+    const customUrls = Array.isArray(proxyInput?.proxyUrls)
+        ? proxyInput.proxyUrls.filter((url) => typeof url === 'string' && url.trim())
+        : [];
+
+    if (customUrls.length > 0) {
+        addTier('custom proxy', { proxyUrls: customUrls });
+    } else if (proxyInput?.useApifyProxy || Actor.isAtHome()) {
+        addApifyTiers();
+    } else {
+        addTier('direct connection', null);
+    }
+
+    if (Actor.isAtHome() && customUrls.length > 0) {
+        addApifyTiers();
     }
 
     if (plan.length === 0) {

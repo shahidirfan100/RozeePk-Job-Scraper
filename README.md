@@ -53,7 +53,7 @@ Rozee does not publish every field for every job. Empty salary, logo, deadline, 
 4. Set the maximum number of jobs.
 5. Run the Actor and open the dataset when it finishes.
 
-Apify Proxy is enabled by default. Rozee blocks direct requests from cloud servers, so the default route keeps normal runs working. If the default route is blocked, the Actor switches to another proxy session automatically.
+Apify Proxy is enabled by default. Rozee blocks most datacenter addresses, so the Actor starts on a Pakistan residential session, then tries residential United States, then the datacenter pool. If a route is blocked it waits about 20 seconds before the next attempt, because a shorter retry keeps the block alive. Pages are spaced 20 seconds apart for the same reason, so a 1,000-job run takes longer than a smaller one.
 
 ## Input Parameters
 

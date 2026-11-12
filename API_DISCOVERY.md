@@ -1,6 +1,6 @@
 # API Discovery: Rozee.pk
 
-Last verified: 2026-10-29
+Last verified: 2026-11-12
 
 Read this file first when a run fails. It records the request contract, the
 routes that were tested, and the checks that separate a real API change from a
@@ -58,6 +58,67 @@ Probe run on Apify infrastructure, 2026-10-29, same body and headers:
 
 The direct request also failed with `origin`, `referer`, and
 `x-requested-with` added. Headers do not fix a blocked egress.
+
+## 2026-11-12 re-test: rate blocks, not headers
+
+Every route was re-tested because two cloud runs failed with `403` on all
+routes. The block is triggered by request rate, not by headers or cookies.
+
+| Route                                  | Bare `POST` | Warm `GET` + cookies | After a 90 s idle |
+| -------------------------------------- | ----------: | -------------------: | ----------------: |
+| Apify Proxy, datacenter                |         403 |                  403 |         not clean |
+| Apify Proxy, residential Pakistan      |         200 |                  200 |               200 |
+| Apify Proxy, residential United States |         403 |                    - |      not retested |
+| Custom group `BUYPROXIES94952`         |         403 |                    - |      not retested |
+| Custom group `qfCaFFuCodXxAS59E`       |         403 |                    - |      not retested |
+
+- A browser warm-up (`GET /job/jsearch/q/<keyword>`, keep `PHPSESSID`, then
+  `POST` with the cookie) made no difference on a blocked IP. The warm `GET`
+  itself returned the 403 challenge.
+- The same residential Pakistan route returned `403` on 3 back-to-back
+  requests, then `200` after 90 seconds idle with the same body and headers.
+  The route was never the problem; the rate was.
+- Pacing results, residential Pakistan, 6 pages each:
+
+    | Gap between pages | Result                                              |
+    | ----------------- | --------------------------------------------------- |
+    | 4 s               | 4/6, then 403 on page 5 and 6                       |
+    | 20 s              | 5/5, all `200`                                      |
+    | 10 s              | 0/6, but the pool was still blocked by the 4 s test |
+
+- Conclusion: a burst of about 4 requests inside a minute starts a block that
+  lasts roughly 90 seconds. The Actor therefore spaces pages 20 seconds apart,
+  starts on residential Pakistan, and waits 20-45 seconds before a retry.
+
+The datacenter pool is the least reliable route and is now the last tier.
+
+## The 403 is a Cloudflare managed challenge
+
+The blocked response is a JavaScript challenge, not an IP ban:
+
+```
+status 403, cf-mitigated: challenge, server: cloudflare
+<title>Just a moment...</title>
+```
+
+Two consequences:
+
+- An HTTP client cannot solve it. Impit returns the challenge page; the only
+  useful signal is the `cf-ray` header.
+- A real browser does not solve it either when the address is flagged. Chrome
+  (headless and headful, `playwright-core` 1.5x, 40 seconds on the search page)
+  stayed on `Just a moment...`, never received `cf_clearance`, and its in-page
+  `fetch` to the API also returned `403`. A browser bootstrap is therefore not
+  a reliable fallback for a flagged address.
+
+So the outcome depends on the reputation of the egress address. On a clean
+address the same request returns `200` in 3-8 seconds. On a flagged one every
+route returns the challenge, and no retry inside the block window helps.
+
+The account's Unblocker units are exhausted (`PROXY_UNBLOCKER` is disabled),
+which is the service intended for this case. Until that quota resets, a run
+during a challenge window fails, and the only remedies are waiting for the
+window to close or supplying a clean proxy through `proxyConfiguration`.
 
 ## Impit profile audit
 
@@ -161,26 +222,43 @@ The canonical JSON service already accepts mobile TLS profiles (`okhttp`,
 1. Read the failing run log and find the route label, attempt number, offset,
    profile, HTTP status, and `cf-ray` header.
 2. If the response is `403` and the body contains `Just a moment`,
-   `challenge-platform`, or `cf_clearance`, the egress is blocked. Confirm that
-   Apify Proxy is enabled. On Apify Cloud the actor adds a datacenter route and
-   two residential routes automatically. If all routes fail, check the account's
-   proxy access before changing request code.
+   `challenge-platform`, or `cf_clearance`, the egress is blocked by a managed
+   challenge. Confirm that Apify Proxy is enabled. On Apify Cloud the actor adds
+   residential Pakistan, residential United States, and the datacenter pool in
+   that order. If all routes fail, the address is flagged: wait for the window
+   to close or supply a clean proxy through `proxyConfiguration`. Do not add a
+   browser bootstrap, because a browser also loops on the challenge.
 3. If a `200` response is HTML, treat it as a challenge. The actor checks the
    body markers before parsing JSON.
 4. If a `200` response is JSON without `response.jobs.basic` or
    `response.jobs.sponsored`, the response shape changed. Inspect the top-level
    keys and update `interpretResponse` and `mergeJobs` together.
 5. If the response is `429` or `403`, keep the `Retry-After` handling. The
-   actor makes 8 attempts across the proxy routes, waits up to 30 seconds
-   between blocked attempts, and rotates the proxy session and profile. A
-   transient block cleared after 75 seconds in testing, and this window covers
-   it. The warning includes the `cf-ray` value for diagnosis.
+   actor makes 5 attempts across the proxy routes, waits 20-45 seconds between
+   blocked attempts, and rotates the proxy session and profile. The 20 second
+   floor matters: a 4 second retry kept the block alive in testing, and a 90
+   second idle cleared it. The warning includes the `cf-ray` value for
+   diagnosis.
 6. If `response.jobs.basic` is empty and `numFound` is `0`, the search has no
    matches. That is not a failure.
 7. If offset is greater than or equal to `numFound`, stop. Do not request more
    pages.
 8. If page 0 fails after all attempts, the run exits with code 1. If a later
    page fails, the actor keeps the jobs already saved and ends successfully.
+
+## Failure log
+
+| Date       | Run                 | Cause                                                                                                                                  | Fix                                                        |
+| ---------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| 2026-10-29 | `YWsXNcaWDANJMHENN` | 403 on the first page, 2 attempts                                                                                                      | Route escalation and backoff added                         |
+| 2026-11-12 | `RaIzF0mGWJC3cMM75` | 403 on datacenter, residential PK, and residential US; 8 attempts; last error `Proxy rejected the CONNECT tunnel with status code 590` | Residential Pakistan moved to the first tier; 20 s backoff |
+| 2026-11-12 | `AUsatTpzFubmBCei1` | Python build: 403 everywhere plus a missing Playwright chromium binary                                                                 | Python build dropped; Node build kept                      |
+| 2026-11-12 | `cOL6J8hfnsnflcf5A` | Four 403s, recovered on attempt 5 after 395 s                                                                                          | 20 s page spacing added                                    |
+| 2026-11-12 | `wfaq6xqcDM1bOyxeg` | Challenge on all five attempts across three routes, 168 s                                                                              | None; the egress address was flagged. See above            |
+
+The last run shows the failure mode that matters for a store test: the run
+either succeeds on the first request or burns minutes on 403s. Starting on the
+cleanest route is cheaper than retrying the worst one.
 
 ## Reproduce the request
 

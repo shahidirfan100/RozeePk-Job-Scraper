@@ -1,6 +1,6 @@
 # API Discovery: Rozee.pk
 
-Last verified: 2026-11-12
+Last verified: 2026-11-17
 
 Read this file first when a run fails. It records the request contract, the
 routes that were tested, and the checks that separate a real API change from a
@@ -91,6 +91,33 @@ routes. The block is triggered by request rate, not by headers or cookies.
   starts on residential Pakistan, and waits 20-45 seconds before a retry.
 
 The datacenter pool is the least reliable route and is now the last tier.
+
+## 2026-11-17 re-test: a block can lift within minutes
+
+- The first direct probe from a residential ISP returned the usual `403`
+  challenge (`cf-ray ...-KHI`). Three minutes later the same body returned
+  `200` with 20 jobs on all five actor profiles tested (`chrome`,
+  `chrome142`, `firefox144`, `okhttp5`, `ios18`). The block state belongs to
+  the address and the moment, not to the profile or the body.
+- Build `1.0.20` on Apify infrastructure ran first try on the first route
+  (residential Pakistan) with no retries: run `EatPaZQ6umfndJQzb` saved 60
+  jobs in 62 s, run `dDsVSdrhECF0O5pPM` saved 20 jobs in 5 s.
+
+## Route reliability, 2026-11-17
+
+Three requests per route, 20 s apart, through the actor's own proxy
+configurations, one fresh session per request:
+
+| Route             | 200 |            Avg | Exit nodes seen      |
+| ----------------- | --: | -------------: | -------------------- |
+| Residential PK    | 3/3 | 5,118 ms       | KHI, LHE, KHI        |
+| Residential US    | 2/3 | 2,772 ms       | BOS, ORD, 403 at EWR |
+| Datacenter        | 1/3 | 7,052 ms       | EWR 200, then 403    |
+
+Residential Pakistan is the only route that stayed clean for all three
+requests. Datacenter works sometimes and fails fast the rest of the time, so it
+stays last. A proxy group or country chosen in the input is now tried before
+these defaults; the tiers above remain the recovery order.
 
 ## The 403 is a Cloudflare managed challenge
 
@@ -255,6 +282,7 @@ The canonical JSON service already accepts mobile TLS profiles (`okhttp`,
 | 2026-11-12 | `AUsatTpzFubmBCei1` | Python build: 403 everywhere plus a missing Playwright chromium binary                                                                 | Python build dropped; Node build kept                      |
 | 2026-11-12 | `cOL6J8hfnsnflcf5A` | Four 403s, recovered on attempt 5 after 395 s                                                                                          | 20 s page spacing added                                    |
 | 2026-11-12 | `wfaq6xqcDM1bOyxeg` | Challenge on all five attempts across three routes, 168 s                                                                              | None; the egress address was flagged. See above            |
+| 2026-11-17 | local probe         | Direct probe returned the 403 challenge, then `200` on all five profiles three minutes later                                           | None; the block window expired. Build `1.0.20` then ran first try |
 
 The last run shows the failure mode that matters for a store test: the run
 either succeeds on the first request or burns minutes on 403s. Starting on the

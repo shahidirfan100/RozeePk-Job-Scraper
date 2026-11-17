@@ -167,9 +167,21 @@ function buildProxyPlan(proxyInput) {
         ? proxyInput.proxyUrls.filter((url) => typeof url === 'string' && url.trim())
         : [];
 
+    // A group or country the user picked beats the default route; the rest of
+    // the plan stays as recovery.
+    const requestedGroups = proxyInput?.useApifyProxy ? proxyInput.apifyProxyGroups : undefined;
+    const requestedCountry = proxyInput?.useApifyProxy ? proxyInput.apifyProxyCountry : undefined;
+
     if (customUrls.length > 0) {
         addTier('custom proxy', { proxyUrls: customUrls });
     } else if (proxyInput?.useApifyProxy || Actor.isAtHome()) {
+        if (requestedGroups?.length || requestedCountry) {
+            addTier('requested proxy', {
+                useApifyProxy: true,
+                ...(requestedGroups?.length ? { apifyProxyGroups: requestedGroups } : {}),
+                ...(requestedCountry ? { apifyProxyCountry: requestedCountry } : {}),
+            });
+        }
         addApifyTiers();
     } else {
         addTier('direct connection', null);

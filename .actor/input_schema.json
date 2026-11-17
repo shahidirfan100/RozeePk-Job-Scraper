@@ -31,7 +31,7 @@
         "proxyConfiguration": {
             "title": "Proxy Configuration",
             "type": "object",
-            "description": "Apify Proxy is enabled by default. The Actor starts on a Pakistan residential session, then residential United States, then the datacenter pool, because Rozee blocks most datacenter addresses.",
+            "description": "Apify Proxy is enabled by default. The Actor starts on a Pakistan residential session, then residential United States, then the datacenter pool, because Rozee blocks most datacenter addresses. If you pick a proxy group or country here, that route is tried first.",
             "editor": "proxy",
             "default": {
                 "useApifyProxy": true

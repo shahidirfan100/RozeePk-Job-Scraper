@@ -20,7 +20,7 @@ const PAGE_DELAY_MS = 20000;
 const TRANSPORT_BACKOFF_BASE_MS = 1000;
 const TRANSPORT_BACKOFF_MAX_MS = 15000;
 
-// All profiles passed the audit (API_DISCOVERY.md); rotation is recovery only.
+// Rotate profiles only after a failed attempt.
 const PROFILE_LADDER = ['chrome', 'chrome136', 'firefox144', 'okhttp5', 'ios18'];
 
 const BLOCK_MARKERS = ['just a moment', 'challenge-platform', 'cf_chl', 'attention required', 'access denied'];
@@ -350,14 +350,14 @@ function interpretResponse(response, text) {
     }
 
     if (!contentType.includes('json') && text.trimStart().startsWith('<')) {
-        return { ok: false, reason: 'HTML instead of JSON', retryAfterMs };
+        return { ok: false, reason: 'HTML instead of JSON', permanent: true, retryAfterMs };
     }
 
     let payload;
     try {
         payload = JSON.parse(text);
     } catch {
-        return { ok: false, reason: 'invalid JSON', retryAfterMs };
+        return { ok: false, reason: 'invalid JSON', permanent: true, retryAfterMs };
     }
 
     const jobs = payload?.response?.jobs;
@@ -366,7 +366,12 @@ function interpretResponse(response, text) {
     if (!jobs || (!hasBasic && !hasSponsored)) {
         const topKeys = payload && typeof payload === 'object' ? Object.keys(payload).slice(0, 6).join(', ') : 'none';
         const jobKeys = jobs && typeof jobs === 'object' ? Object.keys(jobs).slice(0, 6).join(', ') : 'none';
-        return { ok: false, reason: `unexpected JSON shape (top: ${topKeys}; jobs: ${jobKeys})`, retryAfterMs };
+        return {
+            ok: false,
+            reason: `unexpected JSON shape (top: ${topKeys}; jobs: ${jobKeys})`,
+            permanent: true,
+            retryAfterMs,
+        };
     }
 
     return { ok: true, payload };
@@ -481,7 +486,10 @@ function parseSalary(item) {
 
 function parseCoordinates(value) {
     const raw = Array.isArray(value) ? value[0] : value;
-    const [lat, lng] = String(raw ?? '').split(',');
+    if (raw === null || raw === undefined || String(raw).trim() === '') {
+        return { latitude: undefined, longitude: undefined };
+    }
+    const [lat, lng] = String(raw).split(',');
     const latitude = Number(lat);
     const longitude = Number(lng);
     return {

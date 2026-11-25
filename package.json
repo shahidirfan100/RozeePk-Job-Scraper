@@ -19,7 +19,7 @@
         "format:check": "prettier --check .",
         "lint": "eslint",
         "lint:fix": "eslint --fix",
-        "test": "echo \"Error: no tests yet\" && exit 1"
+        "test": "node --test"
     },
     "author": "It's not you it's me",
     "license": "ISC"

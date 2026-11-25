@@ -139,31 +139,33 @@ Provide your own proxy URLs when you do not want to use Apify Proxy.
 
 ## Sample Output
 
+Abridged from a real 20-job run on November 25, 2026.
+
 ```json
 {
-    "job_id": "1927657",
-    "title": "Level 1 IT Helpdesk Support Engineer",
-    "company": "Mushaaf IT",
-    "company_url": "https://www.rozee.pk/company/mushaaf-it",
-    "location": "Multiple Cities",
-    "city": "Multiple Cities",
+    "job_id": "1960320",
+    "title": "Software Innovation Engineer",
+    "company": "Veevo Tech",
+    "company_url": "https://www.rozee.pk/company/naseeb-enterprise-inc",
+    "location": "Islamabad",
+    "city": "Islamabad",
     "country": "Pakistan",
     "latitude": 33.71612084,
     "longitude": 73.06020856,
-    "salary": "PKR 50,000",
-    "salary_min": 50000,
-    "salary_max": 50000,
+    "salary": "PKR 60,000",
+    "salary_min": 60000,
+    "salary_max": 60000,
     "salary_currency": "PKR",
-    "contract_type": "Full Time/Permanent",
-    "experience": "1 Year",
-    "skills": ["Remote Desktop Support", "Basic Networking", "Ticket Management"],
-    "description_text": "Mushaaf IT is seeking a motivated and customer-focused Level 1 IT Helpdesk Support Engineer to join our technical support team.",
-    "date_posted": "Oct 27, 2026",
-    "apply_by": "2026-11-26T00:00:00Z",
+    "contract_type": "First Shift (Day)",
+    "experience": "2 Years",
+    "skills": ["Product Management", "Software Development", "Stakeholder Management"],
+    "description_text": "Veevo Tech is an innovative technology company specializing in SaaS products such as Empleado for HR operations and QueryQ for customer communications. The company also offers cPaaS services including SMS, Voice, and WhatsApp, alongside IoT solutions and AI-driven chatbots integrated under OneID, a unified single sign-on and organizational access platform.",
+    "date_posted": "Nov 16, 2026",
+    "apply_by": "2026-11-21T00:00:00Z",
     "is_sponsored": false,
     "job_source": "external",
-    "url": "https://www.rozee.pk/mushaaf-it-level-1-it-helpdesk-support-engineer-jobs-1927657",
-    "scraped_at": "2026-10-29T10:38:20.269Z"
+    "url": "https://www.rozee.pk/software-innovation-engineer-islamabad-jobs-1960320",
+    "scraped_at": "2026-11-25T07:14:35.676Z"
 }
 ```
 

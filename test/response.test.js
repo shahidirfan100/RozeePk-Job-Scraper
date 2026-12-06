@@ -106,17 +106,17 @@ test('accepts the documented response shape, including a valid empty page', () =
 test('keeps documented temporary statuses retryable and honors Retry-After', () => {
     const context = createContext();
 
-    for (const status of [403, 429, 500, 503]) {
+    for (const status of [500, 503]) {
         const outcome = interpret(context, makeResponse(status, ''));
         assert.equal(outcome.ok, false);
         assert.notEqual(outcome.permanent, true);
     }
 
-    const limited = interpret(context, makeResponse(429, '', { 'retry-after': '2' }));
+    const limited = interpret(context, makeResponse(503, '', { 'retry-after': '2' }));
     assert.equal(limited.retryAfterMs, 2000);
 });
 
-test('keeps a recognized challenge page retryable', () => {
+test('stops at a recognized challenge page', () => {
     const context = createContext();
     const outcome = interpret(
         context,
@@ -125,12 +125,12 @@ test('keeps a recognized challenge page retryable', () => {
 
     assert.equal(outcome.ok, false);
     assert.equal(outcome.reason, 'anti-bot challenge page');
-    assert.notEqual(outcome.permanent, true);
+    assert.equal(outcome.permanent, true);
 });
 
 test('marks permanent HTTP failures as non-retryable', () => {
     const context = createContext();
-    assert.equal(interpret(context, makeResponse(404, '')).permanent, true);
+    for (const status of [401, 403, 404, 429]) assert.equal(interpret(context, makeResponse(status, '')).permanent, true);
 });
 
 test('marks HTML, invalid JSON, and unexpected JSON shapes as permanent failures', () => {
@@ -150,7 +150,7 @@ test('marks HTML, invalid JSON, and unexpected JSON shapes as permanent failures
 
 test('recovers from temporary failures within the attempt budget', async () => {
     const responses = [
-        makeResponse(429, '', { 'retry-after': '1' }),
+        makeResponse(500, '', { 'retry-after': '1' }),
         makeResponse(503, ''),
         makeResponse(200, JSON.stringify(validPayload()), { 'content-type': 'application/json' }),
     ];
@@ -188,16 +188,24 @@ test('recovers from a transport timeout within the attempt budget', async () => 
     assert.equal(payload.response.numFound, 1);
 });
 
-test('fails with the last 403 once the challenge budget is spent', async () => {
+test('does not re-request a refused or rate-limited page', async () => {
+    for (const status of [401, 403, 429]) {
+        let calls = 0;
+        const { fetchPage, session } = createFetchHarness(async () => {
+            calls += 1;
+            return makeResponse(status, '');
+        });
+        await assert.rejects(fetchPage(session, { keyword: 'software engineer', offset: 0 }), new RegExp(`HTTP ${status}`));
+        assert.equal(calls, 1);
+    }
+});
+
+test('does not re-request a recognized challenge', async () => {
     let calls = 0;
     const { fetchPage, session } = createFetchHarness(async () => {
         calls += 1;
-        return makeResponse(403, '', { 'cf-ray': 'test-SIN' });
+        return makeResponse(200, '<title>Just a moment...</title>', { 'content-type': 'text/html' });
     });
-
-    await assert.rejects(
-        fetchPage(session, { keyword: 'software engineer', offset: 0 }),
-        /No usable response for offset 0 after 5 attempts\. Last failure: HTTP 403 \(cf-ray test-SIN\)/,
-    );
-    assert.equal(calls, 5);
+    await assert.rejects(fetchPage(session, { keyword: 'software engineer', offset: 0 }), /anti-bot challenge page/);
+    assert.equal(calls, 1);
 });

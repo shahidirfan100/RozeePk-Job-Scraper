@@ -330,14 +330,16 @@ function interpretResponse(response, text) {
     const retryAfterMs = parseRetryAfter(response.headers.get('retry-after'));
     const bodyStart = text.slice(0, 4000).toLowerCase();
 
-    if (status === 403 || status === 429 || status >= 500) {
-        const cfRay = response.headers.get('cf-ray');
-        const reason = cfRay ? `HTTP ${status} (cf-ray ${cfRay})` : `HTTP ${status}`;
-        return { ok: false, reason, retryAfterMs };
+    if (status === 401 || status === 403 || status === 429) {
+        return { ok: false, reason: `HTTP ${status}`, permanent: true };
     }
 
     if (BLOCK_MARKERS.some((marker) => bodyStart.includes(marker))) {
-        return { ok: false, reason: 'anti-bot challenge page', retryAfterMs };
+        return { ok: false, reason: 'anti-bot challenge page', permanent: true };
+    }
+
+    if (status >= 500) {
+        return { ok: false, reason: `HTTP ${status}`, retryAfterMs };
     }
 
     if (status < 200 || status >= 300) {

@@ -38,24 +38,28 @@ Client: impit, browser profile `chrome` (the only profile the rebuild ships). Ti
 The request is correct on a clean address, so recovery is a new address, never a wait on the flagged one.
 
 1. Custom `proxyConfiguration.proxyUrls`, when supplied.
-2. The Apify Proxy group or country the input asks for, when supplied.
-3. Apify residential Pakistan.
-4. Apify residential United States.
-5. Apify datacenter.
+2. The Apify Proxy group or country the input asks for, when supplied. Asking for one of the pools below moves that pool to the front.
+3. Apify residential, any country.
+4. Apify residential Pakistan.
+5. Apify residential United States.
+6. Apify datacenter.
 
-Each attempt opens a new proxy session, which is a new egress address. Three HTTP attempts cover every route once, in about ten seconds. The client that last answered 200 is reused for the next page, so a healthy run pays for proxy setup once. A `403`, `429`, `5xx`, timeout, or proxy error drops that address and moves on, with a short backoff.
+Country is not what decides the outcome. On 2026-12-10, HTTP `403`s came from Sao Paulo (`GRU`), Karachi (`KHI`), Chicago (`ORD`), Washington (`IAD`) and Dallas (`DFW`), and `200`s came from the same pools minutes later. The constraint is the address, so the global residential pool is tried first because it is the largest source of fresh addresses.
+
+Each attempt opens a new proxy session, which is a new egress address. Four HTTP attempts cover every route once, in about fifteen seconds. The client that last answered 200 is reused for the next page, so a healthy run pays for proxy setup once. A `403`, `429`, `5xx`, timeout, or proxy error drops that address and moves on, with a short backoff.
 
 ## Response to a challenge
 
-A refused HTTP request means Cloudflare wants a browser. When all three HTTP routes are refused, one browser session opens through the same route plan and solves the challenge, then serves the remaining pages from that session, which costs about two seconds per page. A mid-run `403` means the clearance expired: the page is re-solved once and the same offset retried. Build `1.0.36` proved this recovers a 55-job run after a mid-run refusal.
+A refused HTTP request means Cloudflare wants a browser. When every HTTP route is refused, one browser session opens through the same route plan and solves the challenge, then serves the remaining pages from that session, which costs about two seconds per page. A mid-run `403` means the clearance expired: the page is re-solved once and the same offset retried. Build `1.0.36` proved this recovers a 55-job run after a mid-run refusal.
 
 Evidence, 2026-12-10:
 
 - Build `1.0.38`, pure HTTP, 8 fresh addresses across PK, US and datacenter at 17:10 local: eight `403`s, run failed. Every pool was challenged at that minute.
 - Build `1.0.36`, browser recovery, 16:47 local: 55 of 55 jobs in 6 m 52 s.
 - Build `1.0.39`, HTTP first then browser, 17:16 local: first attempt answered in 4 s, 20 of 20 jobs. 17:18 local: 40 of 40 jobs over two pages in 26 s.
+- Build `1.0.41` with an unpinned residential route, 17:36 local: `403` from `GRU`, `403` from `KHI`, `403` from `ORD`, then the browser cleared through residential PK and saved 20 of 20 in 2 m 18 s. Country changed nothing; the browser attempt on the global pool failed with `chrome-error`, which is a connection problem, not a challenge.
 
-So HTTP stays the fast path and the browser is the recovery, not the other way round.
+So HTTP stays the fast path and the browser is the recovery, not the other way round. The global residential pool is first because it has the most addresses, not because a country is required.
 
 ## Response shape
 
@@ -157,3 +161,5 @@ Every other raw key is kept under its original name, except `description` and `d
 | 2026-12-10 | run `GaLxAWdpYd2irDch4`, build `1.0.39`, `useApifyProxy: false` | HTTP `403` at once, browser opened on the direct connection, "challenge did not clear" after 90 s, run failed cleanly | A datacenter address with no proxy cannot pass the managed challenge | Promotion path proven; failure is bounded and the dataset stays empty. Window put back to 120 s, which is what produced the 55-job solve |
 | 2026-12-10 | run `oEsD4XjSeObUqe669`, build `1.0.40`, default input | 20 of 20 jobs in 4.2 s on the first HTTP attempt | Clean address | Final QA run: `Succeeded`, non-empty dataset `mQnMNWgkR3DDFVLEp` |
 | 2026-12-10 | run `ODVUzWOPAqXmqRxWV`, build `1.0.41`, default input | All HTTP routes `403`; first browser route failed after 120 s; next route cleared and the run saved 20 of 20 in 2 m 55 s | A challenge window was open, so the solve was the only way in | Recovery path proven end to end in the current build; dataset `A60DKL1CJtkD1iNJs` |
+| 2026-12-10 | run `vTsc5TA75UHCGd1Wl`, build `1.0.41`, unpinned residential | `403` at `GRU`, `403` at `KHI`, `403` at `ORD`; browser failed on the global pool with `chrome-error`; residential PK cleared and saved 20 of 20 in 2 m 18 s | Country does not predict the outcome, and one global-pool address could not reach the site at all | Plan no longer pins Pakistan: global residential first, PK and US kept as separate pools, a pinned request moves its pool to the front |
+| 2026-12-10 | run `YBAX28BwsIKZ62XEs`, build `1.0.42`, default input | HTTP `403` from `PRG`, `LHE`, `IAD`, `ORD`; browser on the global pool failed after 120 s; residential PK cleared and saved 20 of 20 in 2 m 54 s | The default plan no longer pins a country, and the global pool was the worst of the four in this window | Country-agnostic default works end to end; every pool has now been both good and bad, so no pool gets a special order |

@@ -35,8 +35,7 @@
             "editor": "proxy",
             "default": {
                 "useApifyProxy": true,
-                "apifyProxyGroups": ["RESIDENTIAL"],
-                "apifyProxyCountry": "PK"
+                "apifyProxyGroups": ["RESIDENTIAL"]
             }
         }
     },

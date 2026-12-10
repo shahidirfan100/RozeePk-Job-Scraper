@@ -1,41 +1,72 @@
 // Which proxy route a request uses. Split out so the route order can be tested
 // without starting the Actor.
 
+// Two routes with the same egress config are the same pool, so they collapse.
+function routeKey(config) {
+    if (!config) return 'direct';
+    return [
+        config.useApifyProxy ?? false,
+        (config.apifyProxyGroups ?? []).join(','),
+        config.apifyProxyCountry ?? '',
+        (config.proxyUrls ?? []).join(','),
+    ].join('|');
+}
+
 export function buildRoutePlan(proxyInput, isAtHome) {
     const plan = [];
+    const add = (label, config) => {
+        if (plan.some((route) => routeKey(route.config) === routeKey(config))) return;
+        plan.push({ label, config });
+    };
+
     const customUrls = Array.isArray(proxyInput?.proxyUrls)
         ? proxyInput.proxyUrls.filter((url) => typeof url === 'string' && url.trim())
         : [];
 
     if (customUrls.length > 0) {
-        plan.push({ label: 'custom proxy', config: { proxyUrls: customUrls } });
+        add('custom proxy', { proxyUrls: customUrls });
     }
 
     const useApifyProxy = proxyInput?.useApifyProxy === true || (isAtHome && proxyInput?.useApifyProxy !== false);
 
     if (useApifyProxy) {
+        // Any residential country comes first: the challenge follows the
+        // address, not the country, and the global pool is the largest one.
+        const defaults = [
+            ['residential proxy (any country)', { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'] }],
+            [
+                'residential proxy (Pakistan)',
+                { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'PK' },
+            ],
+            [
+                'residential proxy (United States)',
+                { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'US' },
+            ],
+            // Datacenter egress is challenged most often, so it is tried last.
+            ['Apify Proxy (datacenter)', { useApifyProxy: true }],
+        ];
+
         const groups = proxyInput?.apifyProxyGroups;
         const country = proxyInput?.apifyProxyCountry;
+        let requestedConfig = null;
         if (groups?.length || country) {
-            plan.push({
-                label: 'requested Apify Proxy route',
-                config: {
-                    useApifyProxy: true,
-                    ...(groups?.length ? { apifyProxyGroups: groups } : {}),
-                    ...(country ? { apifyProxyCountry: country } : {}),
-                },
-            });
+            requestedConfig = { useApifyProxy: true };
+            if (groups?.length) requestedConfig.apifyProxyGroups = groups;
+            if (country) requestedConfig.apifyProxyCountry = country;
         }
-        // Datacenter egress is challenged most often, so it is tried last.
-        plan.push({
-            label: 'residential proxy (Pakistan)',
-            config: { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'PK' },
-        });
-        plan.push({
-            label: 'residential proxy (United States)',
-            config: { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'US' },
-        });
-        plan.push({ label: 'Apify Proxy (datacenter)', config: { useApifyProxy: true } });
+
+        // A request for one of the default pools moves that pool to the front;
+        // a request for any other pool is tried before them.
+        const requestedIndex = requestedConfig
+            ? defaults.findIndex(([, config]) => routeKey(config) === routeKey(requestedConfig))
+            : -1;
+        if (requestedConfig && requestedIndex === -1) add('requested Apify Proxy route', requestedConfig);
+
+        let ordered = defaults;
+        if (requestedIndex > 0) {
+            ordered = [defaults[requestedIndex], ...defaults.filter((_, index) => index !== requestedIndex)];
+        }
+        for (const [label, config] of ordered) add(label, config);
     }
 
     if (plan.length === 0) plan.push({ label: 'direct connection', config: null });

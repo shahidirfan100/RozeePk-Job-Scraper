@@ -28,9 +28,9 @@ const REQUEST_TIMEOUT_MS = 30000;
 // pages stay far apart. The default 20-job run is a single request.
 const PAGE_DELAY_MS = 20000;
 // Each HTTP attempt takes a fresh address; the address is the variable that
-// decides whether Rozee serves the page. Three attempts cover every route once
-// in about ten seconds, then the browser takes over.
-const MAX_HTTP_ATTEMPTS = 3;
+// decides whether Rozee serves the page. Four attempts cover every route once
+// in about fifteen seconds, then the browser takes over.
+const MAX_HTTP_ATTEMPTS = 4;
 const BACKOFF_CAP_MS = 15000;
 
 let runError;
@@ -175,8 +175,9 @@ function createSession(plan) {
             }).toString();
 
             let lastError = new Error(`No request was attempted for offset ${offset}`);
+            const attemptLimit = Math.min(this.plan.length, MAX_HTTP_ATTEMPTS);
 
-            for (let attempt = 0; attempt < MAX_HTTP_ATTEMPTS; attempt++) {
+            for (let attempt = 0; attempt < attemptLimit; attempt++) {
                 let client;
                 let route;
                 if (attempt === 0 && this.client) {
@@ -185,7 +186,7 @@ function createSession(plan) {
                 } else {
                     route = routeForAttempt(this.plan, attempt);
                     client = await this.createClient(route);
-                    log.info(`Offset ${offset}: attempt ${attempt + 1}/${MAX_HTTP_ATTEMPTS} via ${route.label}.`);
+                    log.info(`Offset ${offset}: attempt ${attempt + 1}/${attemptLimit} via ${route.label}.`);
                 }
 
                 let outcome;

@@ -159,18 +159,51 @@ test('filters records by location text', () => {
     assert.equal(matchesLocationFilter({ location: 'Karachi' }, ''), true);
 });
 
-test('defaults to residential Pakistan and falls back through the other routes', () => {
+test('defaults to residential from any country, then the pinned pools, then datacenter', () => {
     const plan = buildRoutePlan(undefined, true);
 
     assert.deepEqual(
         plan.map((tier) => tier.label),
-        ['residential proxy (Pakistan)', 'residential proxy (United States)', 'Apify Proxy (datacenter)'],
+        [
+            'residential proxy (any country)',
+            'residential proxy (Pakistan)',
+            'residential proxy (United States)',
+            'Apify Proxy (datacenter)',
+        ],
     );
-    assert.deepEqual(plan[0].config, {
-        useApifyProxy: true,
-        apifyProxyGroups: ['RESIDENTIAL'],
-        apifyProxyCountry: 'PK',
-    });
+    assert.deepEqual(plan[0].config, { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'] });
+});
+
+test('collapses a requested route that matches a default pool', () => {
+    const requested = buildRoutePlan({ useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'] }, true);
+
+    assert.deepEqual(
+        requested.map((tier) => tier.label),
+        [
+            'residential proxy (any country)',
+            'residential proxy (Pakistan)',
+            'residential proxy (United States)',
+            'Apify Proxy (datacenter)',
+        ],
+    );
+});
+
+test('moves a pinned default pool to the front and keeps the rest as recovery', () => {
+    const plan = buildRoutePlan(
+        { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'PK' },
+        true,
+    );
+
+    assert.deepEqual(
+        plan.map((tier) => tier.label),
+        [
+            'residential proxy (Pakistan)',
+            'residential proxy (any country)',
+            'residential proxy (United States)',
+            'Apify Proxy (datacenter)',
+        ],
+    );
+    assert.equal(plan[0].config.apifyProxyCountry, 'PK');
 });
 
 test('honors an explicit proxy choice and a direct connection', () => {
@@ -179,7 +212,7 @@ test('honors an explicit proxy choice and a direct connection', () => {
 
     const custom = buildRoutePlan({ proxyUrls: ['http://user:pass@proxy.example.com:8080'] }, true);
     assert.equal(custom[0].label, 'custom proxy');
-    assert.equal(custom.length, 4, 'Apify tiers stay available as recovery on the platform');
+    assert.equal(custom.length, 5, 'Apify tiers stay available as recovery on the platform');
 
     const requested = buildRoutePlan({ useApifyProxy: true, apifyProxyCountry: 'US' }, true);
     assert.equal(requested[0].label, 'requested Apify Proxy route');

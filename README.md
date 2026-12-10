@@ -55,7 +55,7 @@ The dataset also keeps the original Rozee fields, such as `industry_exact`, `cit
 4. Set the maximum number of jobs.
 5. Run the Actor and open the dataset when the run finishes.
 
-Apify Proxy is enabled by default because Rozee refuses some network addresses. When an address is refused, the Actor retries the same request through another address and logs the routes it tried. If every address is refused, it switches to a session that can answer the site's bot check and keeps using it for the remaining pages: that first page can take up to a minute, while later pages take about two seconds. A search page holds 20 jobs, and pages are spaced out to stay under Rozee's request limits, so a 20-job run is a single request while a 1,000-job run takes about 17 minutes.
+Rozee asks some network addresses to pass a bot check before it serves job data. The Actor opens a session that answers that check once, usually in 10 to 30 seconds, then reads every page quickly from the same address. If the check comes back during a run, the Actor answers it again before retrying the page. A search page holds 20 jobs, and pages are spaced out to stay under Rozee's request limits, so a 20-job run takes about half a minute while a 1,000-job run takes about 17 minutes.
 
 ## Input parameters
 
@@ -205,7 +205,7 @@ The Actor checks the response before reading job fields and logs a clear warning
 
 ### Why did a run fail with a 403 error?
 
-Rozee rejects some network addresses and rate-limits repeated requests. The Actor tries the next proxy route automatically, and if every route is refused it switches to a session that can answer the bot check. If that fails too, wait a few minutes and run again. A 20-job run is the least likely to hit this, because it makes a single request.
+Rozee asks some addresses to pass a bot check. The Actor answers it once, usually in 10 to 30 seconds, and then reads pages normally. If every proxy route is refused before the check clears, wait a few minutes and run again. A 20-job run takes about half a minute when the check clears on the first route.
 
 ### Is it legal to scrape Rozee.pk?
 

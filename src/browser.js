@@ -3,10 +3,10 @@ import { chromium } from 'patchright';
 const CHALLENGE_TITLE = /just a moment|attention required|checking your browser|verify you are human/i;
 const CHALLENGE_TIMEOUT_MS = 120000;
 
-// A plain HTTP client cannot answer Rozee's Cloudflare challenge, so this runs
-// only after every HTTP route is refused. The first page pays the solve; later
-// pages reuse the clearance cookie and answer in about two seconds.
-export async function openBrowserSource({ baseUrl, keyword, candidates, log }) {
+// The browser exists to answer the Cloudflare challenge and nothing else. Once
+// it holds a clearance, the pages are fetched over HTTP from the same proxy
+// address, which is what the clearance is bound to.
+export async function openClearedSession({ baseUrl, keyword, candidates, log }) {
     let lastError = new Error('no proxy candidate was provided');
 
     for (const { label, url } of candidates) {
@@ -20,12 +20,11 @@ export async function openBrowserSource({ baseUrl, keyword, candidates, log }) {
                 args: ['--no-sandbox', '--disable-dev-shm-usage'],
             });
             const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1366, height: 900 } });
-            await clearChallenge(page, `${baseUrl}/job/jsearch/q/${encodeURIComponent(keyword)}`);
-            log.info(`Browser cleared the challenge via ${label} in ${Math.round((Date.now() - started) / 1000)} s.`);
-            return {
-                fetch: (offset) => fetchWithRecovery(page, baseUrl, keyword, offset),
-                close: () => browser.close(),
-            };
+            await clearChallenge(page, searchUrl(baseUrl, keyword));
+            log.info(
+                `Cleared the challenge via ${label} in ${Math.round((Date.now() - started) / 1000)} s; pages now load over HTTP.`,
+            );
+            return await createSession({ browser, page, proxyUrl: url, label, baseUrl, keyword, log });
         } catch (error) {
             lastError = error;
             log.warning(`Browser attempt via ${label} failed: ${shortMessage(error)}`);
@@ -34,6 +33,31 @@ export async function openBrowserSource({ baseUrl, keyword, candidates, log }) {
     }
 
     throw lastError;
+}
+
+async function createSession({ browser, page, proxyUrl, label, baseUrl, keyword, log }) {
+    return {
+        label,
+        proxyUrl,
+        cookies: async () => {
+            const jar = await page.context().cookies();
+            return jar
+                .filter((cookie) => /(^|\.)rozee\.pk$/.test(cookie.domain))
+                .map((cookie) => `${cookie.name}=${cookie.value}`)
+                .join('; ');
+        },
+        userAgent: () => page.evaluate(() => navigator.userAgent),
+        refresh: async () => {
+            await clearChallenge(page, searchUrl(baseUrl, keyword));
+            log.info(`Cleared the challenge again via ${label}.`);
+        },
+        fetchInPage: (offset) => fetchInPage(page, baseUrl, keyword, offset),
+        close: () => browser.close(),
+    };
+}
+
+function searchUrl(baseUrl, keyword) {
+    return `${baseUrl}/job/jsearch/q/${encodeURIComponent(keyword)}`;
 }
 
 async function clearChallenge(page, url) {
@@ -103,21 +127,6 @@ async function settleAfterChallenge(page) {
     }
 }
 
-// A clearance can expire mid-run; the page then shows the challenge again and
-// the request comes back as 403. Re-solve once, then retry the same offset.
-async function fetchWithRecovery(page, baseUrl, keyword, offset) {
-    const first = await fetchInPage(page, baseUrl, keyword, offset);
-    if (first.status !== 403) return first;
-
-    try {
-        await clearChallenge(page, `${baseUrl}/job/jsearch/q/${encodeURIComponent(keyword)}`);
-    } catch {
-        return first;
-    }
-
-    return fetchInPage(page, baseUrl, keyword, offset);
-}
-
 async function fetchInPage(page, baseUrl, keyword, offset) {
     const apiUrl = `${baseUrl}/services/job/jobSearch`;
     const payload = new URLSearchParams({
@@ -158,7 +167,7 @@ async function fetchInPage(page, baseUrl, keyword, offset) {
                 form: { jobType: 'Default', 'filters[q]': keyword, 'filters[fpn]': String(offset), uid: '' },
                 headers: {
                     accept: 'application/json, text/javascript, */*; q=0.01',
-                    referer: `${baseUrl}/job/jsearch/q/${encodeURIComponent(keyword)}`,
+                    referer: searchUrl(baseUrl, keyword),
                     origin: baseUrl,
                 },
             });

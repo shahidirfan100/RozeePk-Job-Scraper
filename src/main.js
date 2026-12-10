@@ -1,7 +1,7 @@
 import { Actor, log } from 'apify';
 import { Impit } from 'impit';
 
-import { openBrowserSource } from './browser.js';
+import { openClearedSession } from './browser.js';
 import {
     cleanText,
     interpretResponse,
@@ -11,8 +11,8 @@ import {
     permanentError,
     shortError,
 } from './jobs.js';
-import { createPageLoader } from './page-loader.js';
-import { buildRoutePlan, routeForAttempt } from './routes.js';
+import { createLoader } from './loader.js';
+import { buildRoutePlan } from './routes.js';
 
 // If a run fails, read API_DISCOVERY.md before changing the request.
 await Actor.init();
@@ -27,11 +27,10 @@ const REQUEST_TIMEOUT_MS = 30000;
 // Ten requests in two minutes tripped the challenge on 2026-12-10, so result
 // pages stay far apart. The default 20-job run is a single request.
 const PAGE_DELAY_MS = 20000;
-// Each HTTP attempt takes a fresh address; the address is the variable that
-// decides whether Rozee serves the page. Four attempts cover every route once
-// in about fifteen seconds, then the browser takes over.
-const MAX_HTTP_ATTEMPTS = 4;
-const BACKOFF_CAP_MS = 15000;
+// Rate limits and server errors get one retry before the run gives up; a
+// challenge is handled by renewing the clearance instead.
+const TRANSIENT_RETRY_MS = 10000;
+const TRANSIENT_ATTEMPTS = 2;
 
 let runError;
 let loadPage;
@@ -46,27 +45,28 @@ try {
     const session = createSession(buildRoutePlan(input.proxyConfiguration, Actor.isAtHome()));
 
     log.info(`Searching Rozee.pk for "${keyword}", target ${resultsWanted} jobs.`);
-    const recoveryRoutes = session.plan
-        .slice(1)
-        .map((tier) => tier.label)
-        .join(', ');
-    log.info(`Request route: ${session.plan[0].label}. Recovery routes: ${recoveryRoutes || 'none'}.`);
+    log.info(`Routes, in order: ${session.plan.map((route) => route.label).join(', ')}.`);
 
-    loadPage = createPageLoader({
-        httpFetch: (offset) => session.fetchHttpPage({ keyword, offset }),
-        openBrowser: async (cause) => {
-            log.info(`Every HTTP route was refused (${shortError(cause)}); opening a browser session.`);
-            const source = await openBrowserSource({
+    loadPage = createLoader({
+        openSession: async () => {
+            log.info('Opening a browser session to clear the challenge, then fetching pages over HTTP.');
+            const cleared = await openClearedSession({
                 baseUrl: BASE_URL,
                 keyword,
                 candidates: await session.browserCandidates(),
                 log,
             });
             return {
-                fetch: async (offset) => parseBrowserPayload(await source.fetch(offset), offset),
-                close: source.close,
+                ...cleared,
+                client: new Impit({
+                    browser: 'chrome',
+                    timeout: REQUEST_TIMEOUT_MS,
+                    ...(cleared.proxyUrl ? { proxyUrl: cleared.proxyUrl } : {}),
+                }),
+                fetchInPage: async (offset) => parseBrowserPayload(await cleared.fetchInPage(offset), offset),
             };
         },
+        httpFetch: (cleared, offset) => fetchPageWithClearance(cleared, { keyword, offset }),
     });
 
     const seenJobIds = new Set();
@@ -155,105 +155,13 @@ function normalizeResultLimit(value) {
 function createSession(plan) {
     return {
         plan,
-        client: null,
-        clientRoute: null,
         proxyConfigurations: new Map(),
         attempts: 0,
         runKey: String(Actor.getEnv()?.actorRunId ?? Date.now())
             .replace(/[^a-zA-Z0-9]/g, '')
             .slice(0, 10),
 
-        // One page over HTTP, tried on a fresh address each time. The client
-        // that last answered is reused for the next page, so a healthy route
-        // costs no extra proxy setup.
-        async fetchHttpPage({ keyword, offset }) {
-            const body = new URLSearchParams({
-                jobType: 'Default',
-                'filters[q]': keyword,
-                'filters[fpn]': String(offset),
-                uid: '',
-            }).toString();
-
-            let lastError = new Error(`No request was attempted for offset ${offset}`);
-            const attemptLimit = Math.min(this.plan.length, MAX_HTTP_ATTEMPTS);
-
-            for (let attempt = 0; attempt < attemptLimit; attempt++) {
-                let client;
-                let route;
-                if (attempt === 0 && this.client) {
-                    client = this.client;
-                    route = this.clientRoute;
-                } else {
-                    route = routeForAttempt(this.plan, attempt);
-                    client = await this.createClient(route);
-                    log.info(`Offset ${offset}: attempt ${attempt + 1}/${attemptLimit} via ${route.label}.`);
-                }
-
-                let outcome;
-                try {
-                    const response = await client.fetch(API_URL, {
-                        method: 'POST',
-                        headers: {
-                            'content-type': 'application/x-www-form-urlencoded; charset=UTF-8',
-                            accept: 'application/json, text/javascript, */*; q=0.01',
-                            referer: `${BASE_URL}/job/jsearch/q/${encodeURIComponent(keyword)}`,
-                            origin: BASE_URL,
-                        },
-                        body,
-                        redirect: 'follow',
-                        timeout: REQUEST_TIMEOUT_MS,
-                    });
-                    outcome = interpretResponse(response, await response.text());
-                } catch (error) {
-                    lastError = error;
-                    this.client = null;
-                    log.warning(`Offset ${offset}: ${shortError(error)}. Trying another address.`);
-                    await sleep(attemptBackoffMs(attempt));
-                    continue;
-                }
-
-                if (outcome.ok) {
-                    this.client = client;
-                    this.clientRoute = route;
-                    return outcome.payload;
-                }
-
-                if (outcome.permanent) {
-                    throw permanentError(`Request at offset ${offset} was rejected: ${outcome.reason}`);
-                }
-
-                lastError = new Error(`Request for offset ${offset} was refused: ${outcome.reason}`);
-                this.client = null;
-                log.warning(`Offset ${offset}: ${outcome.reason}. Trying another address.`);
-                await sleep(
-                    outcome.retryAfterMs ? Math.min(outcome.retryAfterMs, BACKOFF_CAP_MS) : attemptBackoffMs(attempt),
-                );
-            }
-
-            throw lastError;
-        },
-
-        async createClient(route) {
-            const proxyUrl = route.config ? await this.newProxyUrl(route) : null;
-            return new Impit({
-                browser: 'chrome',
-                timeout: REQUEST_TIMEOUT_MS,
-                ...(proxyUrl ? { proxyUrl } : {}),
-            });
-        },
-
-        // A new session id means a new egress address, which clears a challenge.
-        async newProxyUrl(route) {
-            let proxyConfiguration = this.proxyConfigurations.get(route.label);
-            if (!proxyConfiguration) {
-                proxyConfiguration = await Actor.createProxyConfiguration(route.config);
-                this.proxyConfigurations.set(route.label, proxyConfiguration);
-            }
-            const sessionId = `rozee_${this.runKey}_${(this.attempts += 1)}`.slice(0, 48);
-            return proxyConfiguration.newUrl(sessionId);
-        },
-
-        // One fresh address per route for the browser solve, in plan order.
+        // One fresh address per route, in plan order.
         async browserCandidates() {
             const candidates = [];
             for (const route of this.plan) {
@@ -264,11 +172,71 @@ function createSession(plan) {
             }
             return candidates;
         },
+
+        // A new session id means a new egress address. The clearance is bound
+        // to the address, so the HTTP client must reuse this exact URL.
+        async newProxyUrl(route) {
+            let proxyConfiguration = this.proxyConfigurations.get(route.label);
+            if (!proxyConfiguration) {
+                proxyConfiguration = await Actor.createProxyConfiguration(route.config);
+                this.proxyConfigurations.set(route.label, proxyConfiguration);
+            }
+            const sessionId = `rozee_${this.runKey}_${(this.attempts += 1)}`.slice(0, 48);
+            return proxyConfiguration.newUrl(sessionId);
+        },
     };
 }
 
-// The browser returns raw text, so the same rule applies: only a JSON body with
-// a jobs array counts as data.
+// Fetches one page over HTTP from the address that just cleared the challenge.
+async function fetchPageWithClearance(cleared, { keyword, offset }) {
+    const body = new URLSearchParams({
+        jobType: 'Default',
+        'filters[q]': keyword,
+        'filters[fpn]': String(offset),
+        uid: '',
+    }).toString();
+
+    const cookie = await cleared.cookies();
+    const userAgent = await cleared.userAgent();
+    let lastError = new Error(`No request was attempted for offset ${offset}`);
+
+    for (let attempt = 0; attempt < TRANSIENT_ATTEMPTS; attempt++) {
+        const response = await cleared.client.fetch(API_URL, {
+            method: 'POST',
+            headers: {
+                'content-type': 'application/x-www-form-urlencoded; charset=UTF-8',
+                accept: 'application/json, text/javascript, */*; q=0.01',
+                referer: `${BASE_URL}/job/jsearch/q/${encodeURIComponent(keyword)}`,
+                origin: BASE_URL,
+                ...(cookie ? { cookie } : {}),
+                ...(userAgent ? { 'user-agent': userAgent } : {}),
+            },
+            body,
+            redirect: 'follow',
+            timeout: REQUEST_TIMEOUT_MS,
+        });
+
+        const outcome = interpretResponse(response, await response.text());
+        if (outcome.ok) return outcome.payload;
+        if (outcome.permanent) {
+            throw permanentError(`Request at offset ${offset} was rejected: ${outcome.reason}`);
+        }
+
+        lastError = new Error(`Request for offset ${offset} was refused: ${outcome.reason}`);
+        if (outcome.challenge) {
+            lastError.needsClearance = true;
+            throw lastError;
+        }
+
+        const waitMs = Math.min(outcome.retryAfterMs ?? 2000, TRANSIENT_RETRY_MS);
+        await sleep(waitMs);
+    }
+
+    throw lastError;
+}
+
+// The in-page fetch returns raw text, so the same rule applies: only a JSON body
+// with a jobs array counts as data.
 function parseBrowserPayload(result, offset) {
     if (result?.status === 200) {
         try {
@@ -285,10 +253,6 @@ function parseBrowserPayload(result, offset) {
     );
     error.challenge = true;
     throw error;
-}
-
-function attemptBackoffMs(attempt) {
-    return Math.min(500 * 2 ** attempt, 8000) + Math.floor(Math.random() * 500);
 }
 
 async function pushJobs(items, { seenJobIds, locationFilter, resultsWanted, totalSaved, scrapedAt }) {

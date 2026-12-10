@@ -35,7 +35,7 @@ Client: impit, browser profile `chrome` (the only profile the rebuild ships). Ti
 
 ## Route plan (address rotation)
 
-The request is correct on a clean address, so recovery is a new address, never a wait on the flagged one.
+The browser is opened before any page request. Routes are the addresses it may clear on, in order:
 
 1. Custom `proxyConfiguration.proxyUrls`, when supplied.
 2. The Apify Proxy group or country the input asks for, when supplied. Asking for one of the pools below moves that pool to the front.
@@ -44,22 +44,30 @@ The request is correct on a clean address, so recovery is a new address, never a
 5. Apify residential United States.
 6. Apify datacenter.
 
-Pakistan first is not a guess. On 2026-12-10 the global residential pool failed every browser attempt (one `chrome-error`, one 120 s timeout) while residential Pakistan cleared and saved the run, twice (runs `vTsc5TA75UHCGd1Wl` and `YBAX28BwsIKZ62XEs`). Country does not change the HTTP outcome, but the global pool picks distant addresses that are worse at the browser solve, so it sits behind Pakistan and still provides fresh addresses when Pakistan is flagged.
+Pakistan first is not a guess. On 2026-12-10 the global residential pool failed every browser attempt (one `chrome-error`, one 120 s timeout) while residential Pakistan cleared and saved the run, twice (runs `vTsc5TA75UHCGd1Wl` and `YBAX28BwsIKZ62XEs`). Country does not change the outcome, but the global pool picks distant addresses that are worse at the solve, so it sits behind Pakistan and still provides fresh addresses when Pakistan is flagged.
 
-Each attempt opens a new proxy session, which is a new egress address. Four HTTP attempts cover every route once, in about fifteen seconds. The client that last answered 200 is reused for the next page, so a healthy run pays for proxy setup once. A `403`, `429`, `5xx`, timeout, or proxy error drops that address and moves on, with a short backoff.
+The first route that clears is kept for the whole run. Its proxy session URL is reused, because the clearance is bound to that address.
 
-## Response to a challenge
+## Clearance, then HTTP
 
-A refused HTTP request means Cloudflare wants a browser. When every HTTP route is refused, one browser session opens through the same route plan and solves the challenge, then serves the remaining pages from that session, which costs about two seconds per page. A mid-run `403` means the clearance expired: the page is re-solved once and the same offset retried. Build `1.0.36` proved this recovers a 55-job run after a mid-run refusal.
+The browser runs first by design. It answers the challenge and yields a `cf_clearance` cookie bound to that address and user agent, and that is all it does. Pages are then fetched with impit (`chrome`) through the same proxy session URL, sending the captured cookie and user agent.
+
+Measured on build `1.0.44`, 2026-12-10:
+
+- Run `w2E9eOKMfBXoyXTrf`, 20 jobs: cleared via residential Pakistan in 11 s, first page in 1.7 s, run finished in 14 s.
+- Run `bjIjnDDHYBD9rcJcz`, 40 jobs over two pages: cleared in 16 s, page two at the 20 s pace plus about 1 s, run finished in 41 s.
+
+If a page comes back `403`, the clearance expired: the browser re-solves on the same route and the page is retried over HTTP. If that also fails, the page is fetched inside the browser as the last resort.
+
+History: HTTP-first rotation was the previous design (`1.0.39` to `1.0.43`). In every challenged window it spent ten to fifteen seconds on four `403`s before opening the browser anyway, and in a clean window the browser never ran. The current build pays one solve per run and keeps every page on the fast path.
 
 Evidence, 2026-12-10:
 
 - Build `1.0.38`, pure HTTP, 8 fresh addresses across PK, US and datacenter at 17:10 local: eight `403`s, run failed. Every pool was challenged at that minute.
-- Build `1.0.36`, browser recovery, 16:47 local: 55 of 55 jobs in 6 m 52 s.
+- Build `1.0.36`, in-browser pages only, 16:47 local: 55 of 55 jobs in 6 m 52 s.
 - Build `1.0.39`, HTTP first then browser, 17:16 local: first attempt answered in 4 s, 20 of 20 jobs. 17:18 local: 40 of 40 jobs over two pages in 26 s.
 - Build `1.0.41` with an unpinned residential route, 17:36 local: `403` from `GRU`, `403` from `KHI`, `403` from `ORD`, then the browser cleared through residential PK and saved 20 of 20 in 2 m 18 s. Country changed nothing; the browser attempt on the global pool failed with `chrome-error`, which is a connection problem, not a challenge.
-
-So HTTP stays the fast path and the browser is the recovery, not the other way round. The global residential pool is first because it has the most addresses, not because a country is required.
+- Build `1.0.44`, clearance then HTTP, 17:57 and 17:58 local: 14 s and 41 s for 20 and 40 jobs, against 2 m 55 s for the same 20 jobs on `1.0.41`.
 
 ## Response shape
 
@@ -164,3 +172,4 @@ Every other raw key is kept under its original name, except `description` and `d
 | 2026-12-10 | run `vTsc5TA75UHCGd1Wl`, build `1.0.41`, unpinned residential | `403` at `GRU`, `403` at `KHI`, `403` at `ORD`; browser failed on the global pool with `chrome-error`; residential PK cleared and saved 20 of 20 in 2 m 18 s | Country does not predict the outcome, and one global-pool address could not reach the site at all | Plan no longer pins Pakistan: global residential first, PK and US kept as separate pools, a pinned request moves its pool to the front |
 | 2026-12-10 | run `YBAX28BwsIKZ62XEs`, build `1.0.42`, default input | HTTP `403` from `PRG`, `LHE`, `IAD`, `ORD`; browser on the global pool failed after 120 s; residential PK cleared and saved 20 of 20 in 2 m 54 s | The default plan did not pin a country, and the global pool was the worst of the four in this window | Plan reverted to Pakistan first: `1.0.43`; the global pool stays second as extra addresses |
 | 2026-12-10 | run `Zaf3fltcNDKmAV08E`, build `1.0.43`, default input | Residential Pakistan answered on the first attempt in 2.5 s, 20 of 20 jobs | Pakistan-first plan in a clean minute | Revert confirmed: the default run is a single request again |
+| 2026-12-10 | runs `w2E9eOKMfBXoyXTrf` and `bjIjnDDHYBD9rcJcz`, build `1.0.44` | Challenge cleared in 11 s and 16 s; first page in 1.7 s and 1 s; 20 of 20 in 14 s, 40 of 40 over two pages in 41 s | The clearance cookie, the same address and the captured user agent are enough for impit, so the browser does not need to stay on the data path | Browser moved to the front; HTTP-first rotation removed together with `page-loader.js` |

@@ -2,13 +2,39 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { readPageState } from '../src/browser.js';
-import { createPageLoader } from '../src/page-loader.js';
+import { createLoader } from '../src/loader.js';
 
 function fakePage({ url, title = '', text = '' }) {
     return {
         url: () => url,
         title: async () => title,
         evaluate: async () => text.length,
+    };
+}
+
+function clearanceError(message = 'HTTP 403') {
+    const error = new Error(message);
+    error.needsClearance = true;
+    return error;
+}
+
+function fakeSession(overrides = {}) {
+    const calls = { refresh: 0, inPage: [], closed: 0 };
+    return {
+        calls,
+        session: {
+            refresh: async () => {
+                calls.refresh += 1;
+            },
+            fetchInPage: async (offset) => {
+                calls.inPage.push(offset);
+                return { offset, via: 'page' };
+            },
+            close: async () => {
+                calls.closed += 1;
+            },
+            ...overrides,
+        },
     };
 }
 
@@ -39,72 +65,79 @@ test('an error page is reported as an error, not a cleared challenge', async () 
     assert.deepEqual(await readPageState(fakePage({ url: 'about:blank' })), { error: 'about:blank' });
 });
 
-test('the page loader stays on HTTP while it answers', async () => {
-    const calls = [];
-    const load = createPageLoader({
-        httpFetch: async (offset) => {
-            calls.push(offset);
-            return { offset };
+test('opens one session and fetches every page over HTTP while the clearance holds', async () => {
+    const { session, calls } = fakeSession();
+    let opened = 0;
+    const load = createLoader({
+        openSession: async () => {
+            opened += 1;
+            return session;
         },
-        openBrowser: async () => {
-            throw new Error('the browser must not open');
-        },
+        httpFetch: async (_session, offset) => ({ offset }),
     });
 
     assert.deepEqual(await load(0), { offset: 0 });
     assert.deepEqual(await load(20), { offset: 20 });
-    assert.deepEqual(calls, [0, 20]);
+    assert.equal(opened, 1);
+    assert.equal(calls.refresh, 0);
+    assert.deepEqual(calls.inPage, []);
 });
 
-test('the page loader hands the run to the browser after every HTTP route is refused', async () => {
-    const httpCalls = [];
-    const browserCalls = [];
-    let closed = 0;
-    const refusal = new Error('HTTP 403');
-
-    const load = createPageLoader({
-        httpFetch: async (offset) => {
-            httpCalls.push(offset);
-            throw refusal;
-        },
-        openBrowser: async (cause) => {
-            assert.equal(cause, refusal);
-            return {
-                fetch: async (offset) => {
-                    browserCalls.push(offset);
-                    return { offset, via: 'browser' };
-                },
-                close: async () => {
-                    closed += 1;
-                },
-            };
+test('renews the clearance once and retries the same page over HTTP', async () => {
+    const { session, calls } = fakeSession();
+    let callsToHttp = 0;
+    const load = createLoader({
+        openSession: async () => session,
+        httpFetch: async (_session, offset) => {
+            callsToHttp += 1;
+            if (callsToHttp === 1) throw clearanceError();
+            return { offset };
         },
     });
 
-    assert.deepEqual(await load(0), { offset: 0, via: 'browser' });
-    assert.deepEqual(await load(20), { offset: 20, via: 'browser' });
-    assert.deepEqual(httpCalls, [0]);
-    assert.deepEqual(browserCalls, [0, 20]);
-
-    await load.close();
-    assert.equal(closed, 1);
+    assert.deepEqual(await load(0), { offset: 0 });
+    assert.equal(calls.refresh, 1);
+    assert.equal(callsToHttp, 2);
+    assert.deepEqual(calls.inPage, []);
 });
 
-test('the page loader does not open the browser for a permanent rejection', async () => {
-    const permanent = new Error('HTTP 404');
-    permanent.permanent = true;
-    let opened = 0;
-
-    const load = createPageLoader({
+test('falls back to the in-page fetch when the clearance does not hold', async () => {
+    const { session, calls } = fakeSession();
+    const load = createLoader({
+        openSession: async () => session,
         httpFetch: async () => {
-            throw permanent;
-        },
-        openBrowser: async () => {
-            opened += 1;
-            return { fetch: async () => ({}), close: async () => {} };
+            throw clearanceError();
         },
     });
 
-    await assert.rejects(load(0), /HTTP 404/);
-    assert.equal(opened, 0);
+    assert.deepEqual(await load(0), { offset: 0, via: 'page' });
+    assert.equal(calls.refresh, 1);
+    assert.deepEqual(calls.inPage, [0]);
+});
+
+test('does not renew the clearance for a plain failure', async () => {
+    const { session, calls } = fakeSession();
+    const limited = new Error('HTTP 429 rate limit');
+    const load = createLoader({
+        openSession: async () => session,
+        httpFetch: async () => {
+            throw limited;
+        },
+    });
+
+    await assert.rejects(load(0), /HTTP 429/);
+    assert.equal(calls.refresh, 0);
+    assert.deepEqual(calls.inPage, []);
+});
+
+test('closes the session it opened', async () => {
+    const { session, calls } = fakeSession();
+    const load = createLoader({
+        openSession: async () => session,
+        httpFetch: async (_session, offset) => ({ offset }),
+    });
+
+    await load(0);
+    await load.close();
+    assert.equal(calls.closed, 1);
 });

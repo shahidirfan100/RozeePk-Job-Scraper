@@ -31,7 +31,7 @@
         "proxyConfiguration": {
             "title": "Proxy Configuration",
             "type": "object",
-            "description": "Apify Proxy is enabled by default, because Rozee refuses many datacenter addresses. When an address is refused, the Actor retries the same request through another proxy address and reports the routes it tried. If every route is refused, it continues in a session that can answer the site's bot check. Leave this unchanged unless you have your own proxies, which are tried first.",
+            "description": "Apify Proxy is enabled by default, because Rozee asks some network addresses to pass a bot check. The Actor opens a session that answers the check, then reads every page quickly from the same address. If one route cannot clear the check, it moves to the next one. Leave this unchanged unless you have your own proxies, which are tried first.",
             "editor": "proxy",
             "default": {
                 "useApifyProxy": true,

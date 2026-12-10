@@ -64,7 +64,7 @@ function createFetchHarness(fetchImplementation, { plan = [{ label: 'test route'
     const context = createContext({
         API_URL: 'https://example.test/search',
         BASE_URL: 'https://example.test',
-        MAX_PAGE_ATTEMPTS: 4,
+        CHALLENGE_CYCLES: 3,
         REQUEST_TIMEOUT_MS: 30000,
         log: { info() {}, warning() {} },
         getClient: async () => ({ fetch: fetchImplementation }),
@@ -208,9 +208,26 @@ test('fails with the last 403 once the challenge budget is spent', async () => {
 
     await assert.rejects(
         fetchPage(session, { keyword: 'software engineer', offset: 0 }),
-        /No usable response for offset 0 after 4 attempts\. Last failure: HTTP 403 \(cf-ray test-SIN\)/,
+        /No usable response for offset 0 after 3 attempts\. Last failure: HTTP 403 \(cf-ray test-SIN\)/,
     );
-    assert.equal(calls, 4);
+    // One route in the plan, three cycles.
+    assert.equal(calls, 3);
+});
+
+test('spends one pass per route before it gives up', async () => {
+    const plan = [{ label: 'first' }, { label: 'second' }, { label: 'third' }];
+    let calls = 0;
+    const { fetchPage, rotations, session } = createFetchHarness(
+        async () => {
+            calls += 1;
+            return makeResponse(403, '');
+        },
+        { plan },
+    );
+
+    await assert.rejects(fetchPage(session, { keyword: 'software engineer', offset: 0 }), /after 9 attempts/);
+    assert.equal(calls, 9);
+    assert.equal(rotations.length, 8);
 });
 
 test('a challenge rotates the route before the next attempt', async () => {

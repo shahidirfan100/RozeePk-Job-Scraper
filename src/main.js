@@ -11,11 +11,14 @@ const DEFAULT_KEYWORD = 'software engineer';
 const DEFAULT_RESULTS_WANTED = 20;
 const MAX_RESULTS = 1000;
 const REQUEST_TIMEOUT_MS = 30000;
-const MAX_PAGE_ATTEMPTS = 4;
 // A Cloudflare challenge follows the egress address, not the client, so
 // recovery changes route instead of sitting on the blocked address.
 const ROUTE_PAUSE_MS = 2000;
-const FINAL_WAIT_MS = 20000;
+// Pool-wide blocks lift on their own schedule: every route was refused at
+// 08:04 on 2026-12-10 and the same input worked on the first try at 08:09.
+// So one full pass over the routes is not the last word; wait and pass again.
+const CHALLENGE_CYCLES = 3;
+const CHALLENGE_COOLDOWN_MS = 60000;
 // A burst trips the challenge: about ten requests in two minutes did on
 // 2026-12-10. Multi-page pacing is not measured, so this stays conservative.
 const PAGE_DELAY_MS = 20000;
@@ -220,8 +223,10 @@ async function fetchPage(session, { keyword, offset }) {
 
     let lastReason = 'no attempt was made';
     const state = session;
+    // One pass per route per cycle, so a spread-out block gets another chance.
+    const maxAttempts = session.plan.length * CHALLENGE_CYCLES;
 
-    for (let attempt = 1; attempt <= MAX_PAGE_ATTEMPTS; attempt++) {
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         state.attempt += 1;
         const tier = session.plan[session.tierIndex];
 
@@ -254,18 +259,16 @@ async function fetchPage(session, { keyword, offset }) {
             }
 
             log.warning(
-                `Attempt ${attempt}/${MAX_PAGE_ATTEMPTS} at offset ${offset} failed on ${tier.label}: ${outcome.reason}.`,
+                `Attempt ${attempt}/${maxAttempts} at offset ${offset} failed on ${tier.label}: ${outcome.reason}.`,
             );
-            if (attempt === MAX_PAGE_ATTEMPTS) break;
+            if (attempt === maxAttempts) break;
             if (outcome.challenge) await rotateRoute(session, outcome.retryAfterMs);
             else await backoff(attempt, outcome.retryAfterMs);
         } catch (error) {
             lastReason = shortError(error);
             if (error.permanent) throw error;
-            if (attempt === MAX_PAGE_ATTEMPTS) break;
-            log.warning(
-                `Attempt ${attempt}/${MAX_PAGE_ATTEMPTS} at offset ${offset} failed on ${tier.label}: ${lastReason}`,
-            );
+            if (attempt === maxAttempts) break;
+            log.warning(`Attempt ${attempt}/${maxAttempts} at offset ${offset} failed on ${tier.label}: ${lastReason}`);
             // Timeouts and resets follow a challenge on this target, so they get
             // the same remedy: a new egress address.
             await rotateRoute(session, null);
@@ -273,7 +276,7 @@ async function fetchPage(session, { keyword, offset }) {
     }
 
     throw new Error(
-        `No usable response for offset ${offset} after ${MAX_PAGE_ATTEMPTS} attempts. Last failure: ${lastReason}`,
+        `No usable response for offset ${offset} after ${maxAttempts} attempts. Last failure: ${lastReason}`,
     );
 }
 
@@ -311,15 +314,15 @@ async function rotateRoute(session, retryAfterMs) {
     if (state.tierIndex < state.plan.length - 1) {
         state.tierIndex += 1;
         log.info(`Switching to recovery route: ${state.plan[state.tierIndex].label}.`);
-        const pauseMs = Math.max(ROUTE_PAUSE_MS, Math.min(Number(retryAfterMs) || 0, FINAL_WAIT_MS));
+        const pauseMs = Math.max(ROUTE_PAUSE_MS, Math.min(Number(retryAfterMs) || 0, CHALLENGE_COOLDOWN_MS));
         await sleep(pauseMs + Math.floor(Math.random() * 500));
         return;
     }
 
     state.tierIndex = 0;
-    const waitMs = Math.max(FINAL_WAIT_MS, Number.isFinite(retryAfterMs) ? retryAfterMs : 0);
+    const waitMs = Math.max(CHALLENGE_COOLDOWN_MS, Number.isFinite(retryAfterMs) ? retryAfterMs : 0);
     log.info(
-        `Every route was challenged; waiting ${Math.round(waitMs / 1000)} s before retrying ${state.plan[0].label}.`,
+        `Every route was challenged; waiting ${Math.round(waitMs / 1000)} s before another pass, starting with ${state.plan[0].label}.`,
     );
     await sleep(waitMs);
 }

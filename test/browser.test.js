@@ -115,6 +115,32 @@ test('falls back to the in-page fetch when the clearance does not hold', async (
     assert.deepEqual(calls.inPage, [0]);
 });
 
+test('opens a fresh session when the clearance cannot be renewed on the old address', async () => {
+    const first = fakeSession({
+        refresh: async () => {
+            throw new Error('Cloudflare challenge did not clear in the browser');
+        },
+    });
+    const second = fakeSession();
+    let opened = 0;
+
+    const load = createLoader({
+        openSession: async () => {
+            opened += 1;
+            return opened === 1 ? first.session : second.session;
+        },
+        httpFetch: async (session, offset) => {
+            if (session === first.session) throw clearanceError();
+            return { offset, via: 'new-session' };
+        },
+    });
+
+    assert.deepEqual(await load(0), { offset: 0, via: 'new-session' });
+    assert.equal(opened, 2);
+    assert.equal(first.calls.closed, 1);
+    assert.deepEqual(first.calls.inPage, []);
+});
+
 test('does not renew the clearance for a plain failure', async () => {
     const { session, calls } = fakeSession();
     const limited = new Error('HTTP 429 rate limit');

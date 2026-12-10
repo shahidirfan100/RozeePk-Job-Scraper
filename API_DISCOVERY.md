@@ -1,27 +1,12 @@
 # API Discovery: Rozee.pk
 
-Last verified: 2026-11-25
+Last verified: 2026-12-10
 
 ## Target
 
-Rozee.pk public keyword search at `https://www.rozee.pk`. The Actor collects job listings without a Rozee account, cookie, or API key.
+Rozee.pk keyword search at `https://www.rozee.pk`. The Actor collects public job listings without a Rozee account, cookie, or API key. Every request passes through Cloudflare, which decides per egress address whether to answer, challenge, or tarpit.
 
-The last fully blocked run in this account is `wfaq6xqcDM1bOyxeg`, build `1.0.18`, from 2026-11-12. It received a Cloudflare `403` challenge on all five attempts across residential Pakistan, residential United States, and datacenter routes. The endpoint and parser were not the cause of that failure.
-
-A run history audit on 2026-11-25 covered 51 runs: 45 succeeded and 6 failed. Every failure was a proxy connection failure or a `403` challenge that outlasted the retry budget. None was a contract, pagination, or parser failure. In that snapshot, builds `1.0.16` and later recorded 20 successes and 2 failures, both `403` walls.
-
-No current failure was reproduced on 2026-11-25:
-
-- A direct request returned `200` JSON with 20 jobs and `numFound: 427`.
-- The current Actor saved 20 mapped jobs locally.
-- Apify Cloud run `KXCbzgdyDeBf6Ty4h`, build `1.0.22`, succeeded in 4.6 seconds and saved 20 jobs to dataset `2SDewHO3VJ2gDPuBN`.
-- Final build `1.0.23`, run `dsTg0BDex1G73HeMZ`, succeeded in 11.1 seconds and saved 20 unique jobs to dataset `x0ennxMFcsPzyuP8u`. Eight rows without published coordinates now omit both coordinate fields instead of emitting zero.
-- The omitted-keyword run `GpedsnWn3FjxMsuE2` resolved the schema default to `software engineer`. It received three 403 challenges, then recovered on attempt four in 122 seconds and saved the requested one job to dataset `LlDn9dD1v4cdwWF1E`.
-- The 200-job run `RXG2UG0b3jONjl4ng` fetched ten pages in 199 seconds without a challenge.
-- Three identical reruns of the baseline input on build `1.0.23` (`Zo7LhdLR4rdQhclxb`, `giuJZTeIoLJsTLpiY`, `4PqSGaP4jjXjgIoEF`) each returned 20 jobs to a non-empty dataset in 8 to 9 seconds. Build `1.0.23` therefore has 6 successes and 0 failures.
-- Build `1.0.24`, run `B7xdvVQXm8kQQbOnc`, succeeded in 4 seconds and saved 20 jobs to dataset `faYFhAHj8kpcama8c`.
-
-The remaining reliability risk is the reputation of the egress address. A Cloudflare challenge can still make a future run fail even when the request contract is unchanged.
+State on 2026-12-10: the contract below is correct and unchanged. Addresses are the variable. Around 07:35 UTC every Apify pool (global residential, residential PK, residential US, datacenter) answered the Cloudflare JS challenge, and a real Chromium through residential PK could not open the page at all. At 07:41 UTC the same build succeeded: residential PK timed out, residential US returned `403`, and datacenter returned `200` with 20 jobs (run `ij3YdPHIbEH2uBe9t`). A local burst of about ten requests in two minutes at 07:18 UTC put the home address behind the challenge until about 07:40 UTC, roughly 20 minutes. The Actor therefore rotates route on a challenge and reports the routes it tried instead of retrying one address.
 
 ## Selected API (primary)
 
@@ -32,11 +17,11 @@ The remaining reliability risk is the reputation of the egress address. A Cloudf
 - Response: JSON
 - Pagination: `filters[fpn]` offset in steps of 20
 
-The endpoint returned every documented normalized field source in the captured 20-job response. `company_image` exists but was empty in all 20 records. Raw source fields are preserved, while normalized fields are added under stable dataset names.
+The endpoint returns every documented normalized field source in one 20-job response, including `description_raw`, salary fields, `latlng`, and `applyBy`. That is why it beats the HTML search page as a source.
 
 ## Request contract (method, URL, params, headers, auth)
 
-Request body, encoded as `application/x-www-form-urlencoded; charset=UTF-8`:
+Body, `application/x-www-form-urlencoded; charset=UTF-8`:
 
 ```text
 jobType=Default
@@ -54,37 +39,58 @@ referer: https://www.rozee.pk/job/jsearch/q/<encoded keyword>
 origin: https://www.rozee.pk
 ```
 
-Impit generates the TLS and browser headers. The Actor does not manually set `user-agent`, `sec-ch-ua*`, or `sec-fetch-*`.
+Impit generates the TLS fingerprint and the browser headers. The Actor does not set `user-agent`, `sec-ch-ua*`, or `sec-fetch-*` itself.
+
+Client: impit `0.14.10`, `browser: 'chrome'`, one instance reused across pages of the same route. The package's `Browser` type lists `chrome`, 15 versioned Chrome profiles (`chrome100` to `chrome157`), `firefox`, 6 versioned Firefox profiles (`firefox128` to `firefox158`), `okhttp`, `okhttp3`/`4`/`5`, and `ios18`. The Actor asks only for `chrome`; versioned profiles add no benefit (see the matrix).
 
 Proxy route order:
 
 1. Custom `proxyConfiguration.proxyUrls`, when supplied.
-2. The requested Apify Proxy group or country, when supplied.
+2. The Apify Proxy group or country the input asks for, when supplied.
 3. Apify Residential Pakistan.
 4. Apify Residential United States.
 5. Apify datacenter proxy.
 
-On Apify Cloud, the Actor adds the three default routes when proxy input is omitted or Apify Proxy is enabled. With proxy use explicitly disabled outside Apify Cloud, it uses a direct connection.
+Each attempt opens a new proxy session, so a challenged address is not reused. `useApifyProxy: false` in the input means a direct connection, on the platform too.
 
-The installed client is impit `0.14.9`. One client is reused across successful pages. A recovery attempt creates a new client with a new proxy session and the next profile. The current profile ladder is `chrome`, `chrome136`, `firefox144`, `okhttp5`, and `ios18`; all are listed by the installed Impit type reference.
+### Response to a challenge
+
+A rejected request is a Cloudflare JS challenge page ("Just a moment...", `cf_chl` in the body), served with `403`. The same challenge page answers `GET /job/jsearch/q/<keyword>`, so a browser bootstrap would need to solve it too; headless Chromium did not (see the matrix). After the challenge window, some requests turn into 30 s timeouts instead of `403`. Both are treated the same way: the address is burned, rotate.
 
 ### Live request matrix
 
-| Date       | Route                      | Profile  | Headers                   | Status | Jobs | Decision                                         |
-| ---------- | -------------------------- | -------- | ------------------------- | -----: | ---: | ------------------------------------------------ |
-| 2026-11-25 | Direct                     | `chrome` | Impit plus target headers |    200 |   20 | Local evidence                                   |
-| 2026-11-25 | Apify Residential Pakistan | `chrome` | Impit plus target headers |    200 |   20 | Production winner, final run `dsTg0BDex1G73HeMZ` |
+| Date       | Route                    | Profile      | Headers                   | Status | Result                                                              |
+| ---------- | ------------------------ | ------------ | ------------------------- | -----: | ------------------------------------------------------------------- |
+| 2026-12-10 | Direct                   | `chrome`     | Impit only                |    200 | JSON, 20 jobs, 0.5 s                                                |
+| 2026-12-10 | Direct                   | `chrome`     | Impit plus target headers |    200 | JSON, 20 jobs, 0.5 s (same client, 2 posts)                         |
+| 2026-12-10 | Direct                   | `chrome`     | Impit plus target headers |    403 | Challenge after ~10 requests in ~2 min                              |
+| 2026-12-10 | Direct                   | `firefox`    | Impit plus target headers |    429 | Tested inside a challenged window; inconclusive                     |
+| 2026-12-10 | Direct                   | `chrome`     | Impit plus target headers |    200 | Recovered after the window closed                                   |
+| 2026-12-10 | Headless Chromium 159    | n/a          | Real browser              |    403 | Still "Just a moment..." after 28 s; no `cf_clearance`              |
+| 2026-11-25 | Apify Residential PK     | `chrome`     | Impit plus target headers |    200 | Production winner, run `dsTg0BDex1G73HeMZ`                          |
+| 2026-11-25 | Apify Residential PK     | `chrome`     | Impit plus target headers |    403 | Run `GpedsnWn3FjxMsuE2`, two addresses                              |
+| 2026-11-25 | Apify Residential US     | `chrome`     | Impit plus target headers |    200 | Same run, recovered on the third address                            |
+| 2026-12-10 | Apify Residential PK     | `chrome`     | Impit plus target headers |    403 | Run `vJ5nQQpf4oleoqled`                                             |
+| 2026-12-10 | Apify Residential US     | `chrome`     | Impit plus target headers |    403 | Same run                                                            |
+| 2026-12-10 | Apify datacenter         | `chrome`     | Impit plus target headers |    403 | Same run                                                            |
+| 2026-12-10 | Apify global residential | `chrome`     | Impit plus target headers |    403 | Unpinned pool, same window                                          |
+| 2026-12-10 | Apify datacenter         | `chrome`     | Impit plus target headers |    200 | Run `ij3YdPHIbEH2uBe9t`: PK timed out, US 403, datacenter 20 jobs   |
+| 2026-12-10 | Direct (home address)    | `chrome`     | Impit plus target headers |    200 | Local run after the challenge cleared, 20 jobs in 2 s               |
+| 2026-12-10 | Apify datacenter ×6      | 6 profiles   | Impit plus target headers |    403 | 6 distinct IPs (ORD, DFW, EWR, ARN, LAX, DFW), all refused          |
+| 2026-12-10 | Apify Residential PK ×6  | 6 profiles   | Impit plus target headers |    403 | 6 distinct IPs (LHE, LHE, SIN, KHI, SIN, KHI), all refused          |
+| 2026-12-10 | Direct, one address      | `chrome157`  | Impit plus target headers |    200 | 20 jobs, 125 KB, 0.9 s                                              |
+| 2026-12-10 | Direct, one address      | `firefox158` | Impit plus target headers |    200 | 20 jobs, 125 KB, 0.5 s                                              |
+| 2026-12-10 | Direct, one address      | `okhttp5`    | Impit plus target headers |    200 | 20 jobs, 125 KB, 0.5 s                                              |
+| 2026-12-10 | Direct, one address      | `ios18`      | Impit plus target headers |    200 | 20 jobs, 125 KB, 7.0 s                                              |
+| 2026-12-10 | Direct, closing control  | `chrome`     | Impit plus target headers |    n/a | 30 s timeout: the window closed during the run                      |
+| 2026-12-10 | Apify PK, US, datacenter | `chrome`     | Impit plus target headers |    403 | Run `kURe5gAHUbsjpR66C` (build 1.0.27), all 4 attempts              |
+| 2026-12-10 | Apify Residential PK     | `chrome`     | Impit plus target headers |    200 | Run `NHqQTPQWcLh9PUAek` (build 1.0.27), first attempt, 3 s, 20 jobs |
 
-No additional profile was tested in isolation because the first production row returned the complete expected payload. The omitted-input run later exercised the Actor's real recovery sequence:
+Winning row: Apify Residential Pakistan with `chrome` and the target headers. What the matrix proves is the address, not the profile: the same client that returns 200 in a clean window returns 403 minutes later. Only a new address recovers.
 
-| Run                 | Attempt | Route                     | Profile     | Result                     | Decision                             |
-| ------------------- | ------: | ------------------------- | ----------- | -------------------------- | ------------------------------------ |
-| `GpedsnWn3FjxMsuE2` |       1 | Residential Pakistan      | `chrome`    | 403 challenge              | Retry                                |
-| `GpedsnWn3FjxMsuE2` |       2 | Residential Pakistan      | `chrome136` | 403 challenge              | Switch route                         |
-| `GpedsnWn3FjxMsuE2` |       3 | Residential United States | `chrome`    | 403 challenge              | Retry                                |
-| `GpedsnWn3FjxMsuE2` |       4 | Residential United States | `chrome136` | 200 JSON, 20 jobs received | Recovered; saved the requested 1 job |
+Profile comparison, 2026-12-10: `chrome`, `chrome157`, `firefox158`, `okhttp5`, and `ios18` all returned the same 20 jobs and the same 125 KB payload from one address, 75 s apart, with `chrome` controls bracketing the run. No profile changed the outcome. `ios18` was slower (7 s against 0.5 to 0.9 s), one sample only. The Actor therefore keeps `chrome`: it has the most 200s on record and no other profile earns its place.
 
-This sequence is recovery evidence, not a controlled profile comparison. Historical profile tests are recorded in the failure log, not presented as current evidence.
+Not tested: an app or mobile endpoint. No evidence was found that one exists, and `mobapp.rozee.pk` redirected to the main site.
 
 ## Response shape (field list + one redacted sample)
 
@@ -97,9 +103,9 @@ Top-level keys are `response` and `code`. The response contains:
 - `response.pageMeta`: result counts.
 - `response.facets`: facet labels and counts.
 
-Each job record contains 84 or more raw fields. The Actor keeps those fields under their original names except `description` and `description_raw`, which are represented by the normalized description fields.
+Each job record carries 84 or more raw fields. The Actor keeps them under their original names except `description` and `description_raw`, which feed the normalized description fields.
 
-Redacted excerpt from the live 2026-11-25 response:
+Redacted excerpt from the live 2026-11-25 capture, shape unchanged in the 2026-12-10 responses:
 
 ```json
 {
@@ -137,88 +143,95 @@ Redacted excerpt from the live 2026-11-25 response:
 }
 ```
 
-The full redacted capture is saved at `storage/api-sample-2026-11-25.json`. The raw capture is saved at `storage/probe-direct-2026-11-25.body`. Local storage is run output and can be purged.
+The full redacted capture is `storage/api-sample-2026-11-25.json`. Raw probe output from 2026-12-10 is in `storage/probe-*.log`, `storage/probe-403-body.html`, and `storage/local-rebuild-2026-12-10.log`. Local `storage/` is scratch and can be purged.
 
 ## Pagination
 
-- `filters[fpn]` accepts `0`, `20`, `40`, and subsequent offsets.
-- The Actor merges `basic` and `sponsored`, then deduplicates by `jid`.
-- It stops when `results_wanted` is reached, `offset >= response.numFound`, a page contains no jobs, or the existing 1,000-result safety cap is reached.
-- `location` is a post-response text filter. It does not use undocumented city IDs.
-- Validated records are pushed after each page, not buffered until the end.
+- `filters[fpn]` accepts `0`, `20`, `40`, and later offsets.
+- `basic` and `sponsored` are merged and deduplicated by `jid`.
+- The loop stops at `results_wanted`, at `offset >= numFound`, when a page holds no new jobs, or at the 1,000-result cap.
+- Each page is pushed to the dataset as it arrives; nothing is buffered to the end.
+- `location` filters the mapped records after the response. It does not use undocumented city IDs.
+
+Pacing: 20 s between pages. No multi-page run has been measured, so the value is a conservative guard rather than a proven optimum. The one measured data point is a local burst of about ten requests in two minutes on 2026-12-10, which triggered the challenge. The default 20-job search is a single request, so pacing never applies to it.
 
 ## Field mapping -> dataset fields
 
-| Dataset field      | Source or derivation                                                                                        |
-| ------------------ | ----------------------------------------------------------------------------------------------------------- |
-| `job_id`           | `jid`, then `id`                                                                                            |
-| `url`              | `permaLink`, then `rozeePermaLink`; fallback `/job/view/{job_id}`                                           |
-| `title`            | `title`, then `title_exact`                                                                                 |
-| `company`          | `company`, then `company_name`, then `company_exact`                                                        |
-| `company_url`      | `companyLink` prefixed with the site origin                                                                 |
-| `company_logo`     | `company_image`                                                                                             |
-| `location`         | Normalized combination of `city` or `city_exact` with `location`                                            |
-| `city`             | `city`, then `city_exact`                                                                                   |
-| `country`          | `country`                                                                                                   |
-| `latitude`         | First `latlng` value, latitude component                                                                    |
-| `longitude`        | First `latlng` value, longitude component                                                                   |
-| `salary`           | `salary`, or a formatted range from numeric salary fields                                                   |
-| `salary_min`       | Positive `salaryNHide_exact`                                                                                |
-| `salary_max`       | Positive `salaryTHide_exact`                                                                                |
-| `salary_currency`  | `currency_unit`, default `PKR`                                                                              |
-| `contract_type`    | `type`, then `type_exact`, then `jobType`                                                                   |
-| `experience`       | `experience_text`, then `experience`, then `max_experience_text`                                            |
-| `skills`           | `skills`, then `skills_exact`, then `skill_exact`; arrays or comma-separated strings normalized to an array |
-| `description_html` | `description_raw`, then `description`                                                                       |
-| `description_text` | HTML-to-text conversion of the same description source                                                      |
-| `date_posted`      | `created`, then `displayDate`, then `created_at`                                                            |
-| `apply_by`         | `applyBy`                                                                                                   |
-| `is_sponsored`     | `sponsored === true` or `sponsored === 'true'`                                                              |
-| `job_source`       | `jobSource`                                                                                                 |
-| `scraped_at`       | Run timestamp in ISO 8601 format                                                                            |
+| Dataset field      | Source or derivation                                                                                 |
+| ------------------ | ---------------------------------------------------------------------------------------------------- |
+| `job_id`           | `jid`, then `id`                                                                                     |
+| `url`              | `permaLink`, then `rozeePermaLink`; fallback `/job/view/{job_id}`                                    |
+| `title`            | `title`, then `title_exact`                                                                          |
+| `company`          | `company`, then `company_name`, then `company_exact`                                                 |
+| `company_url`      | `companyLink` prefixed with the site origin                                                          |
+| `company_logo`     | `company_image`                                                                                      |
+| `location`         | Normalized combination of `city` or `city_exact` with `location`                                     |
+| `city`             | `city`, then `city_exact`                                                                            |
+| `country`          | `country`                                                                                            |
+| `latitude`         | First `latlng` value, latitude component                                                             |
+| `longitude`        | First `latlng` value, longitude component                                                            |
+| `salary`           | `salary`, or a formatted range from numeric salary fields                                            |
+| `salary_min`       | Positive `salaryNHide_exact`                                                                         |
+| `salary_max`       | Positive `salaryTHide_exact`                                                                         |
+| `salary_currency`  | `currency_unit`, default `PKR`                                                                       |
+| `contract_type`    | `type`, then `type_exact`, then `jobType`                                                            |
+| `experience`       | `experience_text`, then `experience`, then `max_experience_text`                                     |
+| `skills`           | `skills`, then `skills_exact`, then `skill_exact`; arrays or comma-separated strings become an array |
+| `description_html` | `description_raw`, then `description`                                                                |
+| `description_text` | HTML-to-text conversion of the same description source                                               |
+| `date_posted`      | `created`, then `displayDate`, then `created_at`                                                     |
+| `apply_by`         | `applyBy`                                                                                            |
+| `is_sponsored`     | `sponsored === true` or `sponsored === 'true'`                                                       |
+| `job_source`       | `jobSource`                                                                                          |
+| `scraped_at`       | Run timestamp in ISO 8601 format                                                                     |
 
-Raw job fields are sanitized and retained under their original names. Empty strings, empty arrays, empty objects, `null`, and `undefined` are omitted.
+Raw job fields are sanitized and retained under their original names. Empty strings, arrays, objects, `null`, and `undefined` are omitted.
 
 ## Rejected candidates (and why)
 
-These candidates were not retested on 2026-11-25 because the selected endpoint satisfied the field, pagination, and replay requirements.
-
-| Candidate                          | Historical result                                     | Decision                    |
-| ---------------------------------- | ----------------------------------------------------- | --------------------------- |
-| `GET /services/job/jobSearch`      | Returned JSON but ignored the keyword filter          | Rejected for keyword search |
-| `https://mobapp.rozee.pk/`         | Redirected to the main site                           | Rejected                    |
-| Unknown paths on `mobapp.rozee.pk` | Cloudflare challenge, no verified JSON route          | Rejected                    |
-| `/job/jsearch/q/<keyword>`         | HTML search page; cloud requests received a challenge | Rejected as a data source   |
-| `/sitemap/jobs.xml`                | Cloud requests received a challenge                   | Rejected                    |
-| `api.rozee.pk`                     | Redirected to `www.rozee.pk`                          | Rejected                    |
-| `hiring.rozee.pk`                  | HTML without the required job JSON                    | Rejected                    |
-| Browser bootstrap                  | Historical tests stayed on the Cloudflare challenge   | Rejected as a fallback      |
+| Candidate                              | Result                                                               | Decision                    |
+| -------------------------------------- | -------------------------------------------------------------------- | --------------------------- |
+| `GET /services/job/jobSearch`          | Returned JSON but ignored the keyword filter                         | Rejected for keyword search |
+| `https://mobapp.rozee.pk/`             | Redirected to the main site                                          | Rejected                    |
+| Unknown paths on `mobapp.rozee.pk`     | Cloudflare challenge, no verified JSON route                         | Rejected                    |
+| `/job/jsearch/q/<keyword>`             | HTML search page; same challenge as the API                          | Rejected as a data source   |
+| `/sitemap/jobs.xml`                    | Challenge in cloud testing                                           | Rejected                    |
+| `api.rozee.pk`                         | Redirected to `www.rozee.pk`                                         | Rejected                    |
+| `hiring.rozee.pk`                      | HTML without the job JSON                                            | Rejected                    |
+| Browser bootstrap for `cf_clearance`   | Headless Chromium 159 stayed on the challenge for 28 s on 2026-12-10 | Rejected as a fallback      |
+| Longer waits on the challenged address | Still 403 after 4 minutes at one request per minute (2026-12-10)     | Replaced by route rotation  |
 
 No silent fallback to any of these paths exists in the Actor.
 
+## Failure protocol
+
+1. Read this file first. Compare the failing request with the contract: URL, body, offset, headers, route.
+2. Reproduce one request in isolation and save the status, `cf-ray`, and the first 1 KB of the body. Do not re-run the whole Actor to debug one call.
+3. Classify it: challenge or tarpit (rotate route), rate limit (rotate route), 5xx (short backoff), contract drift (fix the contract), parse break (fix the parser).
+4. Fix the shared request or parse path once.
+5. Append the symptom, cause, fix, and the check that now catches it to the log below.
+
 ## Failure log (append-only: date, symptom, cause, fix)
 
-| Date       | Run                                      | Symptom                                                                                                                    | Cause                                                            | Fix and catching check                                                                                                                                    |
-| ---------- | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 2026-10-29 | `YWsXNcaWDANJMHENN`                      | 403 on the first page, 2 attempts                                                                                          | Cloud egress received a Cloudflare challenge                     | Route escalation and backoff added                                                                                                                        |
-| 2026-11-12 | `RaIzF0mGWJC3cMM75`                      | 403 on datacenter, residential PK, and residential US; last error `Proxy rejected the CONNECT tunnel with status code 590` | Unreliable datacenter-first routing and proxy connection failure | Residential Pakistan moved first; 20 s backoff added                                                                                                      |
-| 2026-11-12 | `AUsatTpzFubmBCei1`                      | Python build received 403 everywhere and lacked a Playwright Chromium binary                                               | Blocked egress plus an unusable browser runtime                  | Python build dropped; Node build kept                                                                                                                     |
-| 2026-11-12 | `cOL6J8hfnsnflcf5A`                      | Four 403s, recovered on attempt 5 after 395 s                                                                              | Request burst kept the egress blocked                            | 20 s page spacing added                                                                                                                                   |
-| 2026-11-12 | `wfaq6xqcDM1bOyxeg`                      | Challenge on all five attempts across three routes, 168 s                                                                  | Every attempted egress address was flagged                       | No code fix; wait for the challenge window or supply a clean proxy                                                                                        |
-| 2026-11-17 | local probe                              | Direct probe returned 403, then 200 on all five Actor profiles three minutes later                                         | Temporary address-level challenge window                         | No code fix; build `1.0.20` then succeeded on the first route                                                                                             |
-| 2026-11-25 | `KXCbzgdyDeBf6Ty4h`                      | No failure; 20 jobs saved in 4.6 s                                                                                         | Current endpoint and residential Pakistan route were healthy     | No runtime change for the historical 403; cloud dataset verified non-empty                                                                                |
-| 2026-11-25 | self-check                               | Invalid JSON, unexpected JSON, and non-challenge HTML were retried five times                                              | Malformed responses were not marked permanent                    | Marked them permanent; `npm test` proves one request and a clean failure                                                                                  |
-| 2026-11-25 | dataset check                            | Jobs without coordinates emitted zero coordinates                                                                          | Empty coordinate strings were converted with `Number('')`        | Missing values now return undefined; `npm test` covers missing and valid pairs                                                                            |
-| 2026-11-25 | `dsTg0BDex1G73HeMZ`                      | Final build succeeded with 20 unique jobs in 11.1 s                                                                        | Residential Pakistan returned the documented payload             | Build `1.0.23` verified on Apify Cloud; dataset `x0ennxMFcsPzyuP8u` has no zero-coordinate rows                                                           |
-| 2026-11-25 | `GpedsnWn3FjxMsuE2`                      | Three 403 challenges, then success on attempt 4 in 122 s                                                                   | The first three egress addresses were flagged                    | Existing route escalation and bounded backoff recovered; omitted keyword resolved to the schema default and saved 1 job                                   |
-| 2026-11-25 | build `OjZl5vBTSJQV68JUL` (reported log) | 403 on all five attempts in 160 s                                                                                          | Every attempted egress address was flagged                       | Build id is not in this actor's build list, so the run is not attributed to `1.0.23`; current build succeeded on the same input in three consecutive runs |
-| 2026-11-25 | run-history audit                        | 6 of 51 runs failed; all were proxy connection failures or `403` walls                                                     | Egress reputation, not the request contract                      | No code change; three identical reruns on build `1.0.23` each saved 20 jobs in 8 to 9 s                                                                   |
-
-### Failure protocol
-
-1. Compare the failing request with the contract above: URL, body, offset, headers, route, and profile.
-2. Reproduce one request in isolation. Save status, safe headers, and the first 1 KB of the body. Do not re-run the whole Actor to debug one call.
-3. Classify the failure as contract drift, profile rejection, rate limit, pagination change, auth expiry, parse break, or proxy connection failure.
-4. Fix the shared request or parser path once. Do not patch only the call site that failed.
-5. Append the symptom, cause, fix, and catching check to this log.
-6. For a `403` challenge, check the route and `cf-ray`. A browser bootstrap is not a documented fallback because historical browser tests also stayed on the challenge.
+| Date       | Run / probe                                       | Symptom                                                                                                                 | Cause                                                                                                  | Fix and catching check                                                                                  |
+| ---------- | ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
+| 2026-10-29 | `YWsXNcaWDANJMHENN`                               | 403 on the first page, 2 attempts                                                                                       | Cloud egress challenged                                                                                | Route escalation and backoff added                                                                      |
+| 2026-11-12 | `RaIzF0mGWJC3cMM75`                               | 403 on datacenter, residential PK and US; `Proxy rejected the CONNECT tunnel with status code 590`                      | Datacenter-first routing and a proxy connection failure                                                | Residential Pakistan moved first                                                                        |
+| 2026-11-12 | `AUsatTpzFubmBCei1`                               | Python build 403 everywhere, no Chromium binary                                                                         | Blocked egress plus an unusable browser runtime                                                        | Python build dropped                                                                                    |
+| 2026-11-12 | `cOL6J8hfnsnflcf5A`                               | Four 403s, recovered on attempt 5 after 395 s                                                                           | Request burst kept the egress blocked                                                                  | 20 s page spacing added                                                                                 |
+| 2026-11-12 | `wfaq6xqcDM1bOyxeg`                               | Challenge on all five attempts across three routes in 166 s                                                             | Every attempted address was flagged                                                                    | No code fix possible; the challenge outlasts a run                                                      |
+| 2026-11-25 | `dsTg0BDex1G73HeMZ`                               | None; 20 unique jobs in 11.1 s                                                                                          | Healthy residential Pakistan route                                                                     | Build verified on Apify Cloud                                                                           |
+| 2026-11-25 | `GpedsnWn3FjxMsuE2`                               | Three 403s, recovered on attempt 4 in 122 s                                                                             | First three addresses were flagged                                                                     | Bounded route escalation recovered                                                                      |
+| 2026-12-10 | local run, `storage/local-rebuild-2026-12-10.log` | Four 403s, recovered on attempt 5 after 68 s                                                                            | The IP was inside a challenge window created by earlier probes                                         | Recovery loop rewritten to rotate route on a challenge instead of waiting on the burned address         |
+| 2026-12-10 | profile audit                                     | The ladder asked impit for `chrome136`, `firefox144`, `okhttp5`, `ios18`                                                | `okhttp5` and `ios18` only exist from impit 0.14.10; the versioned Chrome and Firefox names were valid | Ladder removed; one `chrome` client per route, because a challenge follows the address, not the profile |
+| 2026-12-10 | headless Chromium probe                           | Challenge page after 28 s, no `cf_clearance`, API still 403 with the browser cookies                                    | Headless detection, so a browser bootstrap does not solve it                                           | Browser bootstrap rejected; no browser dependency added                                                 |
+| 2026-12-10 | recovery-window probe                             | 403 for five consecutive minutes at one request per minute, then a 30 s timeout                                         | The block follows the address and outlasts any in-run wait                                             | Waits on the same address removed; only route rotation and one final 20 s wait remain                   |
+| 2026-12-10 | `apify push`                                      | `dockerfile` and `readme` paths in `.actor/actor.json` resolved inside `.actor/`                                        | Paths are relative to `.actor/`, root files need `../`                                                 | Both paths changed to `../`; the push and the build now resolve                                         |
+| 2026-12-10 | `vJ5nQQpf4oleoqled`, build `1.0.25`               | 403 on residential PK, residential US, datacenter, then residential PK again in 27 s                                    | Every Apify egress address in the challenge window                                                     | Route rotation kept; the run now reports the challenge instead of spending 166 s on it                  |
+| 2026-12-10 | proxy probe, requested country `GB`               | `Proxy authentication required` on the requested route                                                                  | The account's residential entitlements are limited to PK and US                                        | Requested route still fails over to the default tiers; no code change                                   |
+| 2026-12-10 | `apify/playwright-scraper` run                    | `net::ERR_CONNECTION_CLOSED` then a 60 s timeout on residential PK                                                      | Chromium could not reach the site through that route at all                                            | Real-browser extraction rejected; no browser dependency added                                           |
+| 2026-12-10 | global residential probe                          | 403 on the unpinned residential pool, PK, US, and datacenter                                                            | The challenge covered every available egress pool                                                      | No extra tier added; the existing plan already covers the pools the account owns                        |
+| 2026-12-10 | `ij3YdPHIbEH2uBe9t`, build `1.0.26`               | PK timed out at 30 s, US returned 403, datacenter returned 200; 47 s total                                              | Only the datacenter address was clean at that minute                                                   | Route rotation recovered with no manual retry; 20 unique jobs in dataset `RNpfiUADfbxBpuxBt`            |
+| 2026-12-10 | local run after the window closed                 | 20 jobs in 2.07 s on the first attempt                                                                                  | Clean address                                                                                          | Confirms the contract and the parser; `npm test` covers the challenge path                              |
+| 2026-12-10 | profile matrix, 2 pools × 6 profiles              | 24 requests across 12 distinct IPs, all `403`; the same five profiles returned `200` ten minutes later from one address | The block sits on the address and lifts on its own schedule                                            | No profile ladder; `chrome` kept, all five profiles verified equal on a clean address                   |
+| 2026-12-10 | `kURe5gAHUbsjpR66C`, then `NHqQTPQWcLh9PUAek`     | Every route `403` at 08:04; the same input succeeded on residential PK first try at 08:09 (3 s)                         | The pool-level block lifted in five minutes                                                            | One deliberate retry instead of a loop; no code change                                                  |

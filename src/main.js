@@ -11,17 +11,16 @@ const DEFAULT_KEYWORD = 'software engineer';
 const DEFAULT_RESULTS_WANTED = 20;
 const MAX_RESULTS = 1000;
 const REQUEST_TIMEOUT_MS = 30000;
-const MAX_PAGE_ATTEMPTS = 5;
-// Cloudflare keeps a route blocked for about 90 s after a burst; 20 s is the
-// shortest spacing that stayed clean in testing (API_DISCOVERY.md).
-const BLOCKED_BACKOFF_BASE_MS = 20000;
-const BLOCKED_BACKOFF_MAX_MS = 45000;
+const MAX_PAGE_ATTEMPTS = 4;
+// A Cloudflare challenge follows the egress address, not the client, so
+// recovery changes route instead of sitting on the blocked address.
+const ROUTE_PAUSE_MS = 2000;
+const FINAL_WAIT_MS = 20000;
+// A burst trips the challenge: about ten requests in two minutes did on
+// 2026-12-10. Multi-page pacing is not measured, so this stays conservative.
 const PAGE_DELAY_MS = 20000;
 const TRANSPORT_BACKOFF_BASE_MS = 1000;
 const TRANSPORT_BACKOFF_MAX_MS = 15000;
-
-// Rotate profiles only after a failed attempt.
-const PROFILE_LADDER = ['chrome', 'chrome136', 'firefox144', 'okhttp5', 'ios18'];
 
 const BLOCK_MARKERS = ['just a moment', 'challenge-platform', 'cf_chl', 'attention required', 'access denied'];
 
@@ -174,7 +173,7 @@ function buildProxyPlan(proxyInput) {
 
     if (customUrls.length > 0) {
         addTier('custom proxy', { proxyUrls: customUrls });
-    } else if (proxyInput?.useApifyProxy || Actor.isAtHome()) {
+    } else if (proxyInput?.useApifyProxy === true || (Actor.isAtHome() && proxyInput?.useApifyProxy !== false)) {
         if (requestedGroups?.length || requestedCountry) {
             addTier('requested proxy', {
                 useApifyProxy: true,
@@ -202,7 +201,6 @@ function createSession(plan) {
     return {
         plan,
         tierIndex: 0,
-        profileIndex: 0,
         attempt: 0,
         client: null,
         tierClients: new Map(),
@@ -259,7 +257,8 @@ async function fetchPage(session, { keyword, offset }) {
                 `Attempt ${attempt}/${MAX_PAGE_ATTEMPTS} at offset ${offset} failed on ${tier.label}: ${outcome.reason}.`,
             );
             if (attempt === MAX_PAGE_ATTEMPTS) break;
-            await recover(session, attempt, outcome.retryAfterMs, true);
+            if (outcome.challenge) await rotateRoute(session, outcome.retryAfterMs);
+            else await backoff(attempt, outcome.retryAfterMs);
         } catch (error) {
             lastReason = shortError(error);
             if (error.permanent) throw error;
@@ -267,7 +266,9 @@ async function fetchPage(session, { keyword, offset }) {
             log.warning(
                 `Attempt ${attempt}/${MAX_PAGE_ATTEMPTS} at offset ${offset} failed on ${tier.label}: ${lastReason}`,
             );
-            await recover(session, attempt, null, false);
+            // Timeouts and resets follow a challenge on this target, so they get
+            // the same remedy: a new egress address.
+            await rotateRoute(session, null);
         }
     }
 
@@ -281,7 +282,6 @@ async function getClient(session) {
 
     const state = session;
     const tier = state.plan[state.tierIndex];
-    const profile = PROFILE_LADDER.at(state.profileIndex % PROFILE_LADDER.length);
 
     let proxyUrl;
     if (tier.config) {
@@ -295,7 +295,7 @@ async function getClient(session) {
     }
 
     state.client = new Impit({
-        browser: profile,
+        browser: 'chrome',
         timeout: REQUEST_TIMEOUT_MS,
         ...(proxyUrl ? { proxyUrl } : {}),
     });
@@ -303,25 +303,32 @@ async function getClient(session) {
     return state.client;
 }
 
-async function recover(session, attempt, retryAfterMs, blocked) {
+// A challenge lives on the egress address, so the next attempt needs a new one.
+async function rotateRoute(session, retryAfterMs) {
     const state = session;
     state.client = null;
-    state.profileIndex += 1;
 
-    if (attempt % 2 === 0 && state.tierIndex < state.plan.length - 1) {
+    if (state.tierIndex < state.plan.length - 1) {
         state.tierIndex += 1;
-        state.profileIndex = 0;
         log.info(`Switching to recovery route: ${state.plan[state.tierIndex].label}.`);
+        const pauseMs = Math.max(ROUTE_PAUSE_MS, Math.min(Number(retryAfterMs) || 0, FINAL_WAIT_MS));
+        await sleep(pauseMs + Math.floor(Math.random() * 500));
+        return;
     }
 
-    const baseMs = blocked ? BLOCKED_BACKOFF_BASE_MS : TRANSPORT_BACKOFF_BASE_MS;
-    const capMs = blocked ? BLOCKED_BACKOFF_MAX_MS : TRANSPORT_BACKOFF_MAX_MS;
-    const exponential = Math.min(capMs, baseMs * 2 ** (attempt - 1));
-    const jitter = Math.floor(Math.random() * 500);
-    const hasRetryAfter = Number.isFinite(retryAfterMs) && retryAfterMs > 0;
-    const waitMs = hasRetryAfter ? Math.min(retryAfterMs, capMs) : exponential + jitter;
-
+    state.tierIndex = 0;
+    const waitMs = Math.max(FINAL_WAIT_MS, Number.isFinite(retryAfterMs) ? retryAfterMs : 0);
+    log.info(
+        `Every route was challenged; waiting ${Math.round(waitMs / 1000)} s before retrying ${state.plan[0].label}.`,
+    );
     await sleep(waitMs);
+}
+
+function backoff(attempt, retryAfterMs) {
+    const hasRetryAfter = Number.isFinite(retryAfterMs) && retryAfterMs > 0;
+    const exponential = Math.min(TRANSPORT_BACKOFF_MAX_MS, TRANSPORT_BACKOFF_BASE_MS * 2 ** (attempt - 1));
+    const waitMs = hasRetryAfter ? Math.min(retryAfterMs, TRANSPORT_BACKOFF_MAX_MS) : exponential;
+    return sleep(waitMs + Math.floor(Math.random() * 250));
 }
 
 function interpretResponse(response, text) {
@@ -330,14 +337,18 @@ function interpretResponse(response, text) {
     const retryAfterMs = parseRetryAfter(response.headers.get('retry-after'));
     const bodyStart = text.slice(0, 4000).toLowerCase();
 
-    if (status === 403 || status === 429 || status >= 500) {
+    if (status === 403 || status >= 500) {
         const cfRay = response.headers.get('cf-ray');
         const reason = cfRay ? `HTTP ${status} (cf-ray ${cfRay})` : `HTTP ${status}`;
-        return { ok: false, reason, retryAfterMs };
+        return { ok: false, reason, retryAfterMs, challenge: status === 403 };
+    }
+
+    if (status === 429) {
+        return { ok: false, reason: 'HTTP 429 rate limit', retryAfterMs, challenge: true };
     }
 
     if (BLOCK_MARKERS.some((marker) => bodyStart.includes(marker))) {
-        return { ok: false, reason: 'anti-bot challenge page', retryAfterMs };
+        return { ok: false, reason: 'anti-bot challenge page', retryAfterMs, challenge: true };
     }
 
     if (status < 200 || status >= 300) {

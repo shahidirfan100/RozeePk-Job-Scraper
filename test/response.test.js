@@ -51,20 +51,31 @@ function validPayload() {
     };
 }
 
-function createFetchHarness(fetchImplementation) {
+function createFetchHarness(fetchImplementation, { plan = [{ label: 'test route' }], rotateRoute } = {}) {
+    const rotations = [];
+    // The stub mirrors the real route switch: it clears the client.
+    /* eslint-disable no-param-reassign -- stands in for rotateRoute */
+    const defaultRotate = async (state) => {
+        rotations.push(state.tierIndex);
+        state.client = null;
+    };
+    /* eslint-enable no-param-reassign */
+    const stubRotate = rotateRoute ?? defaultRotate;
     const context = createContext({
         API_URL: 'https://example.test/search',
         BASE_URL: 'https://example.test',
-        MAX_PAGE_ATTEMPTS: 5,
+        MAX_PAGE_ATTEMPTS: 4,
         REQUEST_TIMEOUT_MS: 30000,
         log: { info() {}, warning() {} },
         getClient: async () => ({ fetch: fetchImplementation }),
-        recover: async () => {},
+        rotateRoute: stubRotate,
+        backoff: async () => {},
     });
     loadFunction(context, 'fetchPage', 'getClient');
     return {
         fetchPage: context.fetchPage,
-        session: { plan: [{ label: 'test route' }], tierIndex: 0, profileIndex: 0, attempt: 0, client: null },
+        rotations,
+        session: { plan, tierIndex: 0, attempt: 0, client: null },
     };
 }
 
@@ -197,7 +208,27 @@ test('fails with the last 403 once the challenge budget is spent', async () => {
 
     await assert.rejects(
         fetchPage(session, { keyword: 'software engineer', offset: 0 }),
-        /No usable response for offset 0 after 5 attempts\. Last failure: HTTP 403 \(cf-ray test-SIN\)/,
+        /No usable response for offset 0 after 4 attempts\. Last failure: HTTP 403 \(cf-ray test-SIN\)/,
     );
-    assert.equal(calls, 5);
+    assert.equal(calls, 4);
+});
+
+test('a challenge rotates the route before the next attempt', async () => {
+    const plan = [{ label: 'first' }, { label: 'second' }];
+    let calls = 0;
+    const { fetchPage, rotations, session } = createFetchHarness(
+        async () => {
+            calls += 1;
+            return calls === 1
+                ? makeResponse(403, '')
+                : makeResponse(200, JSON.stringify(validPayload()), { 'content-type': 'application/json' });
+        },
+        { plan },
+    );
+
+    const payload = await fetchPage(session, { keyword: 'software engineer', offset: 0 });
+
+    assert.equal(calls, 2);
+    assert.deepEqual(rotations, [0]);
+    assert.equal(payload.response.numFound, 1);
 });

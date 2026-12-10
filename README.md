@@ -45,6 +45,8 @@ The Actor reads the same job data that Rozee publishes on its public search page
 
 Rozee does not publish every field for every job. Empty salary, logo, deadline, or coordinate fields mean the employer did not provide that value.
 
+The dataset also includes the raw Rozee fields, such as `industry_exact`, `cityId_exact`, `provinceId_exact`, `seoKeywords`, and `companyPermaLink`, for users who need the original source values.
+
 ## How to use Rozee.pk Jobs Scraper
 
 1. Open the Actor on Apify Store.
@@ -53,7 +55,7 @@ Rozee does not publish every field for every job. Empty salary, logo, deadline, 
 4. Set the maximum number of jobs.
 5. Run the Actor and open the dataset when it finishes.
 
-Apify Proxy is enabled by default because Rozee rejects many datacenter addresses. The Actor pauses briefly between result pages, so a 1,000-job run takes several minutes longer than a 20-job run.
+Apify Proxy is enabled by default because Rozee rejects many datacenter addresses. The Actor waits about 20 seconds between result pages to stay under Rozee's request limits, so a 20-job run is a single request while a 1,000-job run takes about 17 minutes.
 
 ## Input Parameters
 
@@ -65,27 +67,6 @@ Apify Proxy is enabled by default because Rozee rejects many datacenter addresse
 | `proxyConfiguration` | Object  | No       | Apify Proxy         | Proxy settings for the run                  |
 
 The keyword field has a default so an empty run still produces a sample dataset. A keyword you enter always replaces the default.
-
-## Output Data
-
-| Field              | Type   | Description                 |
-| ------------------ | ------ | --------------------------- |
-| `job_id`           | String | Rozee job identifier        |
-| `title`            | String | Job title                   |
-| `company`          | String | Employer name               |
-| `location`         | String | City and location text      |
-| `salary`           | String | Salary text or range        |
-| `contract_type`    | String | Shift or job type           |
-| `experience`       | String | Required experience         |
-| `skills`           | Array  | Skill tags                  |
-| `description_text` | String | Plain text description      |
-| `description_html` | String | Description with formatting |
-| `date_posted`      | String | Posting date                |
-| `apply_by`         | String | Application deadline        |
-| `url`              | String | Direct job URL              |
-| `scraped_at`       | String | Collection timestamp        |
-
-The dataset also includes the raw Rozee fields, such as `industry_exact`, `cityId_exact`, `provinceId_exact`, `seoKeywords`, and `companyPermaLink`, for users who need the original source values.
 
 ## Usage Examples
 
@@ -125,7 +106,7 @@ Collect up to 500 marketing jobs for a broader hiring analysis.
 
 ### Use your own proxy
 
-Provide your own proxy URLs when you do not want to use Apify Proxy.
+Provide your own proxy URLs when you do not want to use Apify Proxy. On the Apify platform the Actor keeps the Apify Proxy routes as a fallback if your proxy is rejected.
 
 ```json
 {
@@ -137,9 +118,9 @@ Provide your own proxy URLs when you do not want to use Apify Proxy.
 }
 ```
 
-## Sample Output
+## Output Data
 
-Abridged from a real 20-job run on November 25, 2026.
+One row per job, abridged from a real 20-job run on November 25, 2026.
 
 ```json
 {
@@ -218,9 +199,13 @@ One run uses one keyword. For several keywords, create a task or schedule for ea
 
 Yes. Each row includes `description_text` and `description_html` when Rozee publishes a description for the listing.
 
-### What happens if Rozee changes its page or data format?
+### What happens if Rozee changes its data format?
 
-The Actor validates the response before reading job fields and logs a clear warning when the shape changes. If a run fails, check the run log and the Actor's issue tracker.
+The Actor checks the response before reading job fields and logs a clear warning when the shape changes. If a run fails, check the run log and the Actor's issue tracker.
+
+### Why did a run fail with a 403 error?
+
+Rozee rejects some network addresses and rate-limits repeated requests. The Actor tries the next proxy route automatically and logs which routes it tried. If every route is rejected, wait a few minutes and run again. A 20-job run is the least likely to hit this, because it makes a single request.
 
 ### Is it legal to scrape Rozee.pk?
 

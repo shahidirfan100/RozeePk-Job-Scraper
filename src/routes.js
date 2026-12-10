@@ -30,14 +30,16 @@ export function buildRoutePlan(proxyInput, isAtHome) {
     const useApifyProxy = proxyInput?.useApifyProxy === true || (isAtHome && proxyInput?.useApifyProxy !== false);
 
     if (useApifyProxy) {
-        // Any residential country comes first: the challenge follows the
-        // address, not the country, and the global pool is the largest one.
+        // Pakistan first: it is the pool that has cleared every challenge today,
+        // and the global pool failed twice (a connection error, then a 120 s
+        // timeout) before Pakistan cleared. The global pool stays behind it as
+        // a second source of fresh addresses.
         const defaults = [
-            ['residential proxy (any country)', { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'] }],
             [
                 'residential proxy (Pakistan)',
                 { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'PK' },
             ],
+            ['residential proxy (any country)', { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'] }],
             [
                 'residential proxy (United States)',
                 { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'US' },

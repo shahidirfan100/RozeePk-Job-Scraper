@@ -39,12 +39,12 @@ The request is correct on a clean address, so recovery is a new address, never a
 
 1. Custom `proxyConfiguration.proxyUrls`, when supplied.
 2. The Apify Proxy group or country the input asks for, when supplied. Asking for one of the pools below moves that pool to the front.
-3. Apify residential, any country.
-4. Apify residential Pakistan.
+3. Apify residential Pakistan.
+4. Apify residential, any country.
 5. Apify residential United States.
 6. Apify datacenter.
 
-Country is not what decides the outcome. On 2026-12-10, HTTP `403`s came from Sao Paulo (`GRU`), Karachi (`KHI`), Chicago (`ORD`), Washington (`IAD`) and Dallas (`DFW`), and `200`s came from the same pools minutes later. The constraint is the address, so the global residential pool is tried first because it is the largest source of fresh addresses.
+Pakistan first is not a guess. On 2026-12-10 the global residential pool failed every browser attempt (one `chrome-error`, one 120 s timeout) while residential Pakistan cleared and saved the run, twice (runs `vTsc5TA75UHCGd1Wl` and `YBAX28BwsIKZ62XEs`). Country does not change the HTTP outcome, but the global pool picks distant addresses that are worse at the browser solve, so it sits behind Pakistan and still provides fresh addresses when Pakistan is flagged.
 
 Each attempt opens a new proxy session, which is a new egress address. Four HTTP attempts cover every route once, in about fifteen seconds. The client that last answered 200 is reused for the next page, so a healthy run pays for proxy setup once. A `403`, `429`, `5xx`, timeout, or proxy error drops that address and moves on, with a short backoff.
 
@@ -162,4 +162,5 @@ Every other raw key is kept under its original name, except `description` and `d
 | 2026-12-10 | run `oEsD4XjSeObUqe669`, build `1.0.40`, default input | 20 of 20 jobs in 4.2 s on the first HTTP attempt | Clean address | Final QA run: `Succeeded`, non-empty dataset `mQnMNWgkR3DDFVLEp` |
 | 2026-12-10 | run `ODVUzWOPAqXmqRxWV`, build `1.0.41`, default input | All HTTP routes `403`; first browser route failed after 120 s; next route cleared and the run saved 20 of 20 in 2 m 55 s | A challenge window was open, so the solve was the only way in | Recovery path proven end to end in the current build; dataset `A60DKL1CJtkD1iNJs` |
 | 2026-12-10 | run `vTsc5TA75UHCGd1Wl`, build `1.0.41`, unpinned residential | `403` at `GRU`, `403` at `KHI`, `403` at `ORD`; browser failed on the global pool with `chrome-error`; residential PK cleared and saved 20 of 20 in 2 m 18 s | Country does not predict the outcome, and one global-pool address could not reach the site at all | Plan no longer pins Pakistan: global residential first, PK and US kept as separate pools, a pinned request moves its pool to the front |
-| 2026-12-10 | run `YBAX28BwsIKZ62XEs`, build `1.0.42`, default input | HTTP `403` from `PRG`, `LHE`, `IAD`, `ORD`; browser on the global pool failed after 120 s; residential PK cleared and saved 20 of 20 in 2 m 54 s | The default plan no longer pins a country, and the global pool was the worst of the four in this window | Country-agnostic default works end to end; every pool has now been both good and bad, so no pool gets a special order |
+| 2026-12-10 | run `YBAX28BwsIKZ62XEs`, build `1.0.42`, default input | HTTP `403` from `PRG`, `LHE`, `IAD`, `ORD`; browser on the global pool failed after 120 s; residential PK cleared and saved 20 of 20 in 2 m 54 s | The default plan did not pin a country, and the global pool was the worst of the four in this window | Plan reverted to Pakistan first: `1.0.43`; the global pool stays second as extra addresses |
+| 2026-12-10 | run `Zaf3fltcNDKmAV08E`, build `1.0.43`, default input | Residential Pakistan answered on the first attempt in 2.5 s, 20 of 20 jobs | Pakistan-first plan in a clean minute | Revert confirmed: the default run is a single request again |

@@ -159,26 +159,43 @@ test('filters records by location text', () => {
     assert.equal(matchesLocationFilter({ location: 'Karachi' }, ''), true);
 });
 
-test('defaults to residential from any country, then the pinned pools, then datacenter', () => {
+test('defaults to residential Pakistan, then the other pools, then datacenter', () => {
     const plan = buildRoutePlan(undefined, true);
 
     assert.deepEqual(
         plan.map((tier) => tier.label),
         [
-            'residential proxy (any country)',
             'residential proxy (Pakistan)',
+            'residential proxy (any country)',
             'residential proxy (United States)',
             'Apify Proxy (datacenter)',
         ],
     );
-    assert.deepEqual(plan[0].config, { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'] });
+    assert.deepEqual(plan[0].config, {
+        useApifyProxy: true,
+        apifyProxyGroups: ['RESIDENTIAL'],
+        apifyProxyCountry: 'PK',
+    });
 });
 
-test('collapses a requested route that matches a default pool', () => {
-    const requested = buildRoutePlan({ useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'] }, true);
-
+test('an explicit request for a default pool moves it to the front without duplicating it', () => {
+    const sameAsDefault = buildRoutePlan(
+        { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'PK' },
+        true,
+    );
     assert.deepEqual(
-        requested.map((tier) => tier.label),
+        sameAsDefault.map((tier) => tier.label),
+        [
+            'residential proxy (Pakistan)',
+            'residential proxy (any country)',
+            'residential proxy (United States)',
+            'Apify Proxy (datacenter)',
+        ],
+    );
+
+    const global = buildRoutePlan({ useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'] }, true);
+    assert.deepEqual(
+        global.map((tier) => tier.label),
         [
             'residential proxy (any country)',
             'residential proxy (Pakistan)',

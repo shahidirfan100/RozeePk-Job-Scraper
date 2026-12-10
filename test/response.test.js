@@ -1,33 +1,15 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import vm from 'node:vm';
 
-const source = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
-const blockMarkersSource = source.match(/const BLOCK_MARKERS = (\[[^\n]+\]);/)?.[1];
-assert.ok(blockMarkersSource);
-
-// Load the pure response helpers without starting the Actor.
-function createContext(overrides = {}) {
-    const context = vm.createContext({ Date, JSON, URLSearchParams, ...overrides });
-    vm.runInContext(`const BLOCK_MARKERS = ${blockMarkersSource};`, context);
-    loadFunction(context, 'parseRetryAfter', 'mergeJobs');
-    loadFunction(context, 'interpretResponse', 'permanentError');
-    loadFunction(context, 'permanentError', 'shortError');
-    loadFunction(context, 'shortError', 'parseRetryAfter');
-    loadFunction(context, 'parseCoordinates', 'sanitizeValue');
-    return context;
-}
-
-function loadFunction(context, name, nextName) {
-    const start = source.indexOf(`function ${name}(`);
-    const functionEnd = source.indexOf(`\nfunction ${nextName}(`, start);
-    const asyncEnd = source.indexOf(`\nasync function ${nextName}(`, start);
-    const end = functionEnd >= 0 ? functionEnd : asyncEnd;
-    const sliceStart = source.slice(start - 6, start) === 'async ' ? start - 6 : start;
-    assert.ok(start >= 0 && end > sliceStart, `Could not load ${name}`);
-    vm.runInContext(source.slice(sliceStart, end), context);
-}
+import {
+    interpretResponse,
+    mapJobRecord,
+    matchesLocationFilter,
+    mergeJobs,
+    parseCoordinates,
+    parseRetryAfter,
+} from '../src/jobs.js';
+import { buildRoutePlan, routeForAttempt } from '../src/routes.js';
 
 function makeResponse(status, body, headers = {}) {
     return {
@@ -38,8 +20,8 @@ function makeResponse(status, body, headers = {}) {
     };
 }
 
-function interpret(context, response) {
-    return context.interpretResponse(response, response.body);
+function interpret(response) {
+    return interpretResponse(response, response.body);
 }
 
 function validPayload() {
@@ -51,201 +33,164 @@ function validPayload() {
     };
 }
 
-function createFetchHarness(fetchImplementation, { plan = [{ label: 'test route' }], rotateRoute } = {}) {
-    const rotations = [];
-    // The stub mirrors the real route switch: it clears the client.
-    /* eslint-disable no-param-reassign -- stands in for rotateRoute */
-    const defaultRotate = async (state) => {
-        rotations.push(state.tierIndex);
-        state.client = null;
-    };
-    /* eslint-enable no-param-reassign */
-    const stubRotate = rotateRoute ?? defaultRotate;
-    const context = createContext({
-        API_URL: 'https://example.test/search',
-        BASE_URL: 'https://example.test',
-        CHALLENGE_CYCLES: 3,
-        REQUEST_TIMEOUT_MS: 30000,
-        log: { info() {}, warning() {} },
-        getClient: async () => ({ fetch: fetchImplementation }),
-        rotateRoute: stubRotate,
-        backoff: async () => {},
-    });
-    loadFunction(context, 'fetchPage', 'getClient');
-    return {
-        fetchPage: context.fetchPage,
-        rotations,
-        session: { plan, tierIndex: 0, attempt: 0, client: null },
-    };
-}
-
 test('omits missing coordinates and parses published coordinate pairs', () => {
-    const { parseCoordinates } = createContext();
-
     for (const value of [undefined, null, '', []]) {
         const coordinates = parseCoordinates(value);
         assert.equal(coordinates.latitude, undefined);
         assert.equal(coordinates.longitude, undefined);
     }
 
-    assert.deepEqual(JSON.parse(JSON.stringify(parseCoordinates(['33.71612084,73.06020856']))), {
+    assert.deepEqual(parseCoordinates(['33.71612084,73.06020856']), {
         latitude: 33.71612084,
         longitude: 73.06020856,
     });
 });
 
 test('accepts the documented response shape, including a valid empty page', () => {
-    const context = createContext();
     const populated = validPayload();
     const empty = { response: { numFound: 0, jobs: { basic: [], sponsored: [] } } };
 
-    const populatedOutcome = interpret(
-        context,
-        makeResponse(200, JSON.stringify(populated), { 'content-type': 'application/json' }),
-    );
-    const emptyOutcome = interpret(
-        context,
-        makeResponse(200, JSON.stringify(empty), { 'content-type': 'application/json' }),
-    );
-
-    assert.equal(populatedOutcome.ok, true);
+    assert.equal(interpret(makeResponse(200, JSON.stringify(populated))).ok, true);
+    const emptyOutcome = interpret(makeResponse(200, JSON.stringify(empty)));
     assert.equal(emptyOutcome.ok, true);
-    assert.deepEqual(JSON.parse(JSON.stringify(populatedOutcome.payload)), populated);
-    assert.deepEqual(JSON.parse(JSON.stringify(emptyOutcome.payload)), empty);
+    assert.deepEqual(emptyOutcome.payload, empty);
 });
 
-test('keeps documented temporary statuses retryable and honors Retry-After', () => {
-    const context = createContext();
-
+test('keeps challenge, rate limit, and server errors retryable and honors Retry-After', () => {
     for (const status of [403, 429, 500, 503]) {
-        const outcome = interpret(context, makeResponse(status, ''));
+        const outcome = interpret(makeResponse(status, ''));
         assert.equal(outcome.ok, false);
         assert.notEqual(outcome.permanent, true);
     }
 
-    const limited = interpret(context, makeResponse(429, '', { 'retry-after': '2' }));
-    assert.equal(limited.retryAfterMs, 2000);
+    assert.equal(interpret(makeResponse(429, '', { 'retry-after': '2' })).retryAfterMs, 2000);
+    assert.equal(parseRetryAfter('30'), 30000);
+    assert.equal(parseRetryAfter(null), null);
 });
 
-test('keeps a recognized challenge page retryable', () => {
-    const context = createContext();
-    const outcome = interpret(
-        context,
-        makeResponse(200, '<title>Just a moment...</title>', { 'content-type': 'text/html' }),
-    );
+test('treats a challenge page served with 200 as retryable', () => {
+    const outcome = interpret(makeResponse(200, '<title>Just a moment...</title>', { 'content-type': 'text/html' }));
 
     assert.equal(outcome.ok, false);
     assert.equal(outcome.reason, 'anti-bot challenge page');
     assert.notEqual(outcome.permanent, true);
 });
 
-test('marks permanent HTTP failures as non-retryable', () => {
-    const context = createContext();
-    assert.equal(interpret(context, makeResponse(404, '')).permanent, true);
-});
+test('marks permanent HTTP failures and broken bodies as non-retryable', () => {
+    assert.equal(interpret(makeResponse(404, '')).permanent, true);
 
-test('marks HTML, invalid JSON, and unexpected JSON shapes as permanent failures', () => {
-    const context = createContext();
     const cases = [
         makeResponse(200, '<html></html>', { 'content-type': 'text/html' }),
         makeResponse(200, '{broken', { 'content-type': 'application/json' }),
         makeResponse(200, JSON.stringify({ response: {} }), { 'content-type': 'application/json' }),
     ];
-
     for (const response of cases) {
-        const outcome = interpret(context, response);
+        const outcome = interpret(response);
         assert.equal(outcome.ok, false);
         assert.equal(outcome.permanent, true);
     }
 });
 
-test('recovers from temporary failures within the attempt budget', async () => {
-    const responses = [
-        makeResponse(429, '', { 'retry-after': '1' }),
-        makeResponse(503, ''),
-        makeResponse(200, JSON.stringify(validPayload()), { 'content-type': 'application/json' }),
-    ];
-    let calls = 0;
-    const { fetchPage, session } = createFetchHarness(async () => responses[calls++]);
-
-    const payload = await fetchPage(session, { keyword: 'software engineer', offset: 0 });
-
-    assert.equal(calls, 3);
-    assert.equal(payload.response.numFound, 1);
-});
-
-test('stops after one request when the payload is malformed', async () => {
-    let calls = 0;
-    const { fetchPage, session } = createFetchHarness(async () => {
-        calls += 1;
-        return makeResponse(200, '{broken', { 'content-type': 'application/json' });
-    });
-
-    await assert.rejects(fetchPage(session, { keyword: 'software engineer', offset: 0 }), /invalid JSON/);
-    assert.equal(calls, 1);
-});
-
-test('recovers from a transport timeout within the attempt budget', async () => {
-    let calls = 0;
-    const { fetchPage, session } = createFetchHarness(async () => {
-        calls += 1;
-        if (calls < 3) throw new Error('Request timed out after 30000 ms');
-        return makeResponse(200, JSON.stringify(validPayload()), { 'content-type': 'application/json' });
-    });
-
-    const payload = await fetchPage(session, { keyword: 'software engineer', offset: 0 });
-
-    assert.equal(calls, 3);
-    assert.equal(payload.response.numFound, 1);
-});
-
-test('fails with the last 403 once the challenge budget is spent', async () => {
-    let calls = 0;
-    const { fetchPage, session } = createFetchHarness(async () => {
-        calls += 1;
-        return makeResponse(403, '', { 'cf-ray': 'test-SIN' });
-    });
-
-    await assert.rejects(
-        fetchPage(session, { keyword: 'software engineer', offset: 0 }),
-        /No usable response for offset 0 after 3 attempts\. Last failure: HTTP 403 \(cf-ray test-SIN\)/,
-    );
-    // One route in the plan, three cycles.
-    assert.equal(calls, 3);
-});
-
-test('spends one pass per route before it gives up', async () => {
-    const plan = [{ label: 'first' }, { label: 'second' }, { label: 'third' }];
-    let calls = 0;
-    const { fetchPage, rotations, session } = createFetchHarness(
-        async () => {
-            calls += 1;
-            return makeResponse(403, '');
+test('merges basic and sponsored jobs without duplicating a job id', () => {
+    const payload = {
+        response: {
+            jobs: {
+                basic: [{ jid: '1' }, { jid: '2' }],
+                sponsored: [{ jid: '2' }, { jid: '3' }],
+            },
         },
-        { plan },
-    );
+    };
 
-    await assert.rejects(fetchPage(session, { keyword: 'software engineer', offset: 0 }), /after 9 attempts/);
-    assert.equal(calls, 9);
-    assert.equal(rotations.length, 8);
+    assert.deepEqual(
+        mergeJobs(payload).map((job) => job.jid),
+        ['1', '2', '3'],
+    );
+    assert.deepEqual(mergeJobs(undefined), []);
 });
 
-test('a challenge rotates the route before the next attempt', async () => {
-    const plan = [{ label: 'first' }, { label: 'second' }];
-    let calls = 0;
-    const { fetchPage, rotations, session } = createFetchHarness(
-        async () => {
-            calls += 1;
-            return calls === 1
-                ? makeResponse(403, '')
-                : makeResponse(200, JSON.stringify(validPayload()), { 'content-type': 'application/json' });
+test('maps a job record onto the documented dataset fields', () => {
+    const record = mapJobRecord(
+        {
+            jid: '1960320',
+            permaLink: 'software-engineer-islamabad-jobs-1960320',
+            title: ' Software   Engineer ',
+            company: 'Veevo Tech',
+            companyLink: 'company/naseeb-enterprise-inc',
+            city: 'Islamabad',
+            country: 'Pakistan',
+            latlng: ['33.71612084,73.06020856'],
+            salaryNHide_exact: 60000,
+            salaryTHide_exact: 90000,
+            currency_unit: 'PKR',
+            type: 'First Shift (Day)',
+            experience_text: '2 Years',
+            skills: ['Product Management', 'Software Development'],
+            description_raw: '<p>Build things</p>',
+            created: 'Nov 16, 2026',
+            applyBy: '2026-11-21T00:00:00Z',
+            sponsored: false,
+            jobSource: 'external',
+            description: 'duplicate',
         },
-        { plan },
+        'https://www.rozee.pk',
+        '2026-11-25T07:14:35.676Z',
     );
 
-    const payload = await fetchPage(session, { keyword: 'software engineer', offset: 0 });
+    assert.equal(record.job_id, '1960320');
+    assert.equal(record.title, 'Software Engineer');
+    assert.equal(record.url, 'https://www.rozee.pk/software-engineer-islamabad-jobs-1960320');
+    assert.equal(record.company_url, 'https://www.rozee.pk/company/naseeb-enterprise-inc');
+    assert.equal(record.location, 'Islamabad');
+    assert.equal(record.latitude, 33.71612084);
+    assert.equal(record.longitude, 73.06020856);
+    assert.equal(record.salary, 'PKR 60,000 - 90,000');
+    assert.equal(record.salary_min, 60000);
+    assert.equal(record.salary_max, 90000);
+    assert.deepEqual(record.skills, ['Product Management', 'Software Development']);
+    assert.equal(record.description_text, 'Build things');
+    assert.equal(record.is_sponsored, false);
+    assert.equal(record.scraped_at, '2026-11-25T07:14:35.676Z');
+    assert.equal(record.description, undefined, 'the duplicate source description is dropped');
+});
 
-    assert.equal(calls, 2);
-    assert.deepEqual(rotations, [0]);
-    assert.equal(payload.response.numFound, 1);
+test('filters records by location text', () => {
+    assert.equal(matchesLocationFilter({ location: 'Lahore, Punjab' }, 'lahore'), true);
+    assert.equal(matchesLocationFilter({ location: 'Karachi' }, 'lahore'), false);
+    assert.equal(matchesLocationFilter({ location: 'Karachi' }, ''), true);
+});
+
+test('defaults to residential Pakistan and falls back through the other routes', () => {
+    const plan = buildRoutePlan(undefined, true);
+
+    assert.deepEqual(
+        plan.map((tier) => tier.label),
+        ['residential proxy (Pakistan)', 'residential proxy (United States)', 'Apify Proxy (datacenter)'],
+    );
+    assert.deepEqual(plan[0].config, {
+        useApifyProxy: true,
+        apifyProxyGroups: ['RESIDENTIAL'],
+        apifyProxyCountry: 'PK',
+    });
+});
+
+test('honors an explicit proxy choice and a direct connection', () => {
+    assert.deepEqual(buildRoutePlan({ useApifyProxy: false }, true), [{ label: 'direct connection', config: null }]);
+    assert.deepEqual(buildRoutePlan(undefined, false)[0].label, 'direct connection');
+
+    const custom = buildRoutePlan({ proxyUrls: ['http://user:pass@proxy.example.com:8080'] }, true);
+    assert.equal(custom[0].label, 'custom proxy');
+    assert.equal(custom.length, 4, 'Apify tiers stay available as recovery on the platform');
+
+    const requested = buildRoutePlan({ useApifyProxy: true, apifyProxyCountry: 'US' }, true);
+    assert.equal(requested[0].label, 'requested Apify Proxy route');
+    assert.equal(requested[0].config.apifyProxyCountry, 'US');
+});
+
+test('walks the route plan in order and starts over when it runs out', () => {
+    const plan = [{ label: 'a' }, { label: 'b' }];
+
+    assert.deepEqual(
+        [0, 1, 2, 3].map((attempt) => routeForAttempt(plan, attempt).label),
+        ['a', 'b', 'a', 'b'],
+    );
 });

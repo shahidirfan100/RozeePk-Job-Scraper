@@ -1,17 +1,17 @@
 ## What does Rozee.pk Jobs Scraper do?
 
-Rozee.pk Jobs Scraper collects public job listings from Rozee.pk, a major Pakistani job board, and saves them as structured rows in an Apify dataset. Enter a keyword such as `software engineer` or `data analyst`, optionally add a city, and the Actor returns job titles, companies, locations, salaries, skills, experience requirements, descriptions, posting dates, and direct job URLs. The result is a clean dataset for hiring research, salary checks, skills analysis, and job monitoring.
+Rozee.pk Jobs Scraper collects public job listings from Rozee.pk, Pakistan's largest job board, and saves them as structured rows in an Apify dataset. Enter a keyword such as `software engineer` or `data analyst`, optionally add a city, and the Actor returns job titles, companies, locations, salaries, skills, experience requirements, descriptions, posting dates, and direct job URLs.
 
-The Actor reads the same job data that Rozee publishes on its public search pages. It handles pagination automatically, removes duplicate listings, and stops when it reaches your result limit or the end of the search results.
+The Actor reads the same job data that Rozee publishes on its public search pages. It pages through results automatically, removes duplicate listings, and stops when it reaches your limit or the end of the search results.
 
 ## Why use Rozee.pk Jobs Scraper?
 
-- Collect up to 1,000 matching jobs from a single keyword instead of copying listings by hand.
+- Collect up to 1,000 matching jobs from one keyword instead of copying listings by hand.
 - Each row carries the description, skills, salary range, experience text, company link, and apply-by date when Rozee publishes them.
 - Keep only Lahore, Karachi, Islamabad, or any other location text you need.
 - Run on a schedule to track new openings for a role, a city, or a hiring market.
 - Download the dataset as CSV, Excel, JSON, or XML, or read it through the Apify API.
-- Set a small limit for a quick sample or a larger limit for a full market snapshot.
+- Start with a small limit for a quick sample or raise it for a full market snapshot.
 
 ## What data can you extract from Rozee.pk?
 
@@ -45,19 +45,19 @@ The Actor reads the same job data that Rozee publishes on its public search page
 
 Rozee does not publish every field for every job. Empty salary, logo, deadline, or coordinate fields mean the employer did not provide that value.
 
-The dataset also includes the raw Rozee fields, such as `industry_exact`, `cityId_exact`, `provinceId_exact`, `seoKeywords`, and `companyPermaLink`, for users who need the original source values.
+The dataset also keeps the original Rozee fields, such as `industry_exact`, `cityId_exact`, `provinceId_exact`, `seoKeywords`, and `companyPermaLink`, for users who need the source values.
 
 ## How to use Rozee.pk Jobs Scraper
 
-1. Open the Actor on Apify Store.
+1. Open the Actor and click Start.
 2. Enter a job keyword, for example `software engineer`.
 3. Optionally enter a city in the location field.
 4. Set the maximum number of jobs.
-5. Run the Actor and open the dataset when it finishes.
+5. Run the Actor and open the dataset when the run finishes.
 
-Apify Proxy is enabled by default because Rozee rejects many datacenter addresses. The Actor waits about 20 seconds between result pages to stay under Rozee's request limits, so a 20-job run is a single request while a 1,000-job run takes about 17 minutes.
+Apify Proxy is enabled by default because Rozee refuses some network addresses. When an address is refused, the Actor retries the same request through another address and logs the routes it tried. If every address is refused, it switches to a session that can answer the site's bot check and keeps using it for the remaining pages: that first page can take up to a minute, while later pages take about two seconds. A search page holds 20 jobs, and pages are spaced out to stay under Rozee's request limits, so a 20-job run is a single request while a 1,000-job run takes about 17 minutes.
 
-## Input Parameters
+## Input parameters
 
 | Parameter            | Type    | Required | Default             | Description                                 |
 | -------------------- | ------- | -------- | ------------------- | ------------------------------------------- |
@@ -68,7 +68,7 @@ Apify Proxy is enabled by default because Rozee rejects many datacenter addresse
 
 The keyword field has a default so an empty run still produces a sample dataset. A keyword you enter always replaces the default.
 
-## Usage Examples
+## Usage examples
 
 ### Collect software engineering jobs
 
@@ -106,7 +106,7 @@ Collect up to 500 marketing jobs for a broader hiring analysis.
 
 ### Use your own proxy
 
-Provide your own proxy URLs when you do not want to use Apify Proxy. On the Apify platform the Actor keeps the Apify Proxy routes as a fallback if your proxy is rejected.
+Provide your own proxy addresses when you do not want to use Apify Proxy. On the Apify platform the Actor keeps the Apify Proxy routes as recovery if your proxy is refused.
 
 ```json
 {
@@ -118,9 +118,9 @@ Provide your own proxy URLs when you do not want to use Apify Proxy. On the Apif
 }
 ```
 
-## Output Data
+## Output data
 
-One row per job, abridged from a real 20-job run on November 25, 2026.
+One row per job, abridged from a real 20-job run.
 
 ```json
 {
@@ -140,7 +140,7 @@ One row per job, abridged from a real 20-job run on November 25, 2026.
     "contract_type": "First Shift (Day)",
     "experience": "2 Years",
     "skills": ["Product Management", "Software Development", "Stakeholder Management"],
-    "description_text": "Veevo Tech is an innovative technology company specializing in SaaS products such as Empleado for HR operations and QueryQ for customer communications. The company also offers cPaaS services including SMS, Voice, and WhatsApp, alongside IoT solutions and AI-driven chatbots integrated under OneID, a unified single sign-on and organizational access platform.",
+    "description_text": "Veevo Tech is an innovative technology company specializing in SaaS products such as Empleado for HR operations and QueryQ for customer communications.",
     "date_posted": "Nov 16, 2026",
     "apply_by": "2026-11-21T00:00:00Z",
     "is_sponsored": false,
@@ -150,14 +150,14 @@ One row per job, abridged from a real 20-job run on November 25, 2026.
 }
 ```
 
-## Tips for Best Results
+## Tips for best results
 
 - Use the job title employers use on Rozee. `software engineer` returns more matches than `coding jobs`.
 - A keyword search matches the terms Rozee indexes, not every job on the site. A broad word like `admin` can report fewer matches than the site's total inventory. Try `administration`, an exact title, or a city filter to widen the search.
 - Leave the location field empty for the widest result set, then filter the dataset by `city` if you need one city.
 - Start with 20 to 50 jobs while you check the output, then raise the limit for a full run.
 - Rozee caps a keyword search at the number of matching jobs it reports. A request for 500 jobs returns fewer rows when the keyword has fewer matches.
-- A location filter is applied after each page is received. A narrow city with few matches can return fewer rows than the requested limit.
+- The location filter is applied after each page is received, so a narrow city can return fewer rows than the requested limit.
 - Salaries and deadlines are often missing because employers do not publish them. Check several rows before judging the dataset.
 - Use a schedule when you need to track new postings over time. Compare runs by `job_id` to find new listings.
 
@@ -169,7 +169,7 @@ One row per job, abridged from a real 20-job run on November 25, 2026.
 - **Apify API** - Read datasets from your own application or data pipeline.
 - **CSV and Excel** - Download a file for offline analysis.
 
-## Frequently Asked Questions
+## Frequently asked questions
 
 ### Can I scrape Rozee.pk jobs without an account?
 
@@ -205,7 +205,7 @@ The Actor checks the response before reading job fields and logs a clear warning
 
 ### Why did a run fail with a 403 error?
 
-Rozee rejects some network addresses and rate-limits repeated requests. The Actor tries the next proxy route automatically and logs which routes it tried. If every route is rejected, wait a few minutes and run again. A 20-job run is the least likely to hit this, because it makes a single request.
+Rozee rejects some network addresses and rate-limits repeated requests. The Actor tries the next proxy route automatically, and if every route is refused it switches to a session that can answer the bot check. If that fails too, wait a few minutes and run again. A 20-job run is the least likely to hit this, because it makes a single request.
 
 ### Is it legal to scrape Rozee.pk?
 
@@ -215,6 +215,13 @@ Scraping public web data can be legal, but rules differ by jurisdiction and by w
 
 For issues, feature requests, or custom Actor work, use the Issues tab on the Actor page or contact the developer through Apify.
 
-## Legal Notice
+## Legal notice
 
 This Actor is designed for legitimate collection of publicly available job data. Users are responsible for complying with applicable laws, website terms, and privacy rules. Do not use the data for spam, unauthorized contact, or resale that violates Rozee's terms.
+
+## Related Actors
+
+- [Dice Job Scraper](https://apify.com/shahidirfan/dice-job-scraper)
+- [Stepstone Job Scraper](https://apify.com/shahidirfan/stepstone-job-scraper)
+- [BuiltIn Jobs Scraper](https://apify.com/shahidirfan/builtin-jobs-scraper)
+- [GulfTalent Job Scraper](https://apify.com/shahidirfan/gulftalent-job-scraper)

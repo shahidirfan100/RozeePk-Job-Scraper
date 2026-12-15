@@ -159,23 +159,19 @@ test('filters records by location text', () => {
     assert.equal(matchesLocationFilter({ location: 'Karachi' }, ''), true);
 });
 
-test('defaults to residential Pakistan, then the other pools, then datacenter', () => {
+test('defaults to datacenter, then residential US, Pakistan, and any country', () => {
     const plan = buildRoutePlan(undefined, true);
 
     assert.deepEqual(
         plan.map((tier) => tier.label),
         [
+            'Apify Proxy (datacenter)',
+            'residential proxy (United States)',
             'residential proxy (Pakistan)',
             'residential proxy (any country)',
-            'residential proxy (United States)',
-            'Apify Proxy (datacenter)',
         ],
     );
-    assert.deepEqual(plan[0].config, {
-        useApifyProxy: true,
-        apifyProxyGroups: ['RESIDENTIAL'],
-        apifyProxyCountry: 'PK',
-    });
+    assert.deepEqual(plan[0].config, { useApifyProxy: true });
 });
 
 test('an explicit request for a default pool moves it to the front without duplicating it', () => {
@@ -187,9 +183,9 @@ test('an explicit request for a default pool moves it to the front without dupli
         sameAsDefault.map((tier) => tier.label),
         [
             'residential proxy (Pakistan)',
-            'residential proxy (any country)',
-            'residential proxy (United States)',
             'Apify Proxy (datacenter)',
+            'residential proxy (United States)',
+            'residential proxy (any country)',
         ],
     );
 
@@ -198,9 +194,9 @@ test('an explicit request for a default pool moves it to the front without dupli
         global.map((tier) => tier.label),
         [
             'residential proxy (any country)',
-            'residential proxy (Pakistan)',
-            'residential proxy (United States)',
             'Apify Proxy (datacenter)',
+            'residential proxy (United States)',
+            'residential proxy (Pakistan)',
         ],
     );
 });
@@ -215,9 +211,9 @@ test('moves a pinned default pool to the front and keeps the rest as recovery', 
         plan.map((tier) => tier.label),
         [
             'residential proxy (Pakistan)',
-            'residential proxy (any country)',
-            'residential proxy (United States)',
             'Apify Proxy (datacenter)',
+            'residential proxy (United States)',
+            'residential proxy (any country)',
         ],
     );
     assert.equal(plan[0].config.apifyProxyCountry, 'PK');

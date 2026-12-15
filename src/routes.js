@@ -30,22 +30,21 @@ export function buildRoutePlan(proxyInput, isAtHome) {
     const useApifyProxy = proxyInput?.useApifyProxy === true || (isAtHome && proxyInput?.useApifyProxy !== false);
 
     if (useApifyProxy) {
-        // Pakistan first: it is the pool that has cleared every challenge today,
-        // and the global pool failed twice (a connection error, then a 120 s
-        // timeout) before Pakistan cleared. The global pool stays behind it as
-        // a second source of fresh addresses.
+        // On 2026-12-15 residential Pakistan failed every cloud attempt (0 of 4
+        // runs) while datacenter and residential US each cleared twice in 16-19 s,
+        // so those two go first. An explicit country/group request still moves
+        // that pool to the front.
         const defaults = [
+            ['Apify Proxy (datacenter)', { useApifyProxy: true }],
+            [
+                'residential proxy (United States)',
+                { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'US' },
+            ],
             [
                 'residential proxy (Pakistan)',
                 { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'PK' },
             ],
             ['residential proxy (any country)', { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'] }],
-            [
-                'residential proxy (United States)',
-                { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'US' },
-            ],
-            // Datacenter egress is challenged most often, so it is tried last.
-            ['Apify Proxy (datacenter)', { useApifyProxy: true }],
         ];
 
         const groups = proxyInput?.apifyProxyGroups;

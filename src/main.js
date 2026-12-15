@@ -1,5 +1,4 @@
 import { Actor, log } from 'apify';
-import { Impit } from 'impit';
 
 import { openClearedSession } from './browser.js';
 import {
@@ -18,15 +17,10 @@ import { buildRoutePlan } from './routes.js';
 await Actor.init();
 
 const BASE_URL = 'https://www.rozee.pk';
-const API_URL = `${BASE_URL}/services/job/jobSearch`;
 const JOBS_PER_PAGE = 20;
 const DEFAULT_KEYWORD = 'software engineer';
 const DEFAULT_RESULTS_WANTED = 20;
 const MAX_RESULTS = 1000;
-const REQUEST_TIMEOUT_MS = 30000;
-// Ten requests in two minutes tripped the challenge on 2026-12-10, so result
-// pages stay far apart. The default 20-job run is a single request.
-const PAGE_DELAY_MS = 20000;
 // Rate limits and server errors get one retry before the run gives up; a
 // challenge is handled by renewing the clearance instead.
 const TRANSIENT_RETRY_MS = 10000;
@@ -49,24 +43,15 @@ try {
 
     loadPage = createLoader({
         openSession: async () => {
-            log.info('Opening a browser session to clear the challenge, then fetching pages over HTTP.');
-            const cleared = await openClearedSession({
+            log.info('Opening a browser session to clear the challenge, then fetching pages in the browser.');
+            return openClearedSession({
                 baseUrl: BASE_URL,
                 keyword,
                 candidates: await session.browserCandidates(),
                 log,
             });
-            return {
-                ...cleared,
-                client: new Impit({
-                    browser: 'chrome',
-                    timeout: REQUEST_TIMEOUT_MS,
-                    ...(cleared.proxyUrl ? { proxyUrl: cleared.proxyUrl } : {}),
-                }),
-                fetchInPage: async (offset) => parseBrowserPayload(await cleared.fetchInPage(offset), offset),
-            };
         },
-        httpFetch: (cleared, offset) => fetchPageWithClearance(cleared, { keyword, offset }),
+        httpFetch: (cleared, offset) => fetchPageInBrowser(cleared, offset),
     });
 
     const seenJobIds = new Set();
@@ -123,7 +108,7 @@ try {
 
         offset += JOBS_PER_PAGE;
         if (offset >= MAX_RESULTS) break;
-        if (totalSaved < resultsWanted) await sleep(PAGE_DELAY_MS);
+        if (Number.isFinite(totalAvailable) && offset >= totalAvailable) break;
     }
 
     if (totalSaved === 0) {
@@ -187,36 +172,15 @@ function createSession(plan) {
     };
 }
 
-// Fetches one page over HTTP from the address that just cleared the challenge.
-async function fetchPageWithClearance(cleared, { keyword, offset }) {
-    const body = new URLSearchParams({
-        jobType: 'Default',
-        'filters[q]': keyword,
-        'filters[fpn]': String(offset),
-        uid: '',
-    }).toString();
-
-    const cookie = await cleared.cookies();
-    const userAgent = await cleared.userAgent();
+// Fetches one page inside the cleared browser so the request keeps the browser
+// fingerprint and cookie jar that passed the challenge.
+async function fetchPageInBrowser(session, offset) {
     let lastError = new Error(`No request was attempted for offset ${offset}`);
 
     for (let attempt = 0; attempt < TRANSIENT_ATTEMPTS; attempt++) {
-        const response = await cleared.client.fetch(API_URL, {
-            method: 'POST',
-            headers: {
-                'content-type': 'application/x-www-form-urlencoded; charset=UTF-8',
-                accept: 'application/json, text/javascript, */*; q=0.01',
-                referer: `${BASE_URL}/job/jsearch/q/${encodeURIComponent(keyword)}`,
-                origin: BASE_URL,
-                ...(cookie ? { cookie } : {}),
-                ...(userAgent ? { 'user-agent': userAgent } : {}),
-            },
-            body,
-            redirect: 'follow',
-            timeout: REQUEST_TIMEOUT_MS,
-        });
-
-        const outcome = interpretResponse(response, await response.text());
+        const result = await session.fetchInPage(offset);
+        const response = { status: result?.status ?? 0, headers: new Headers(result?.headers ?? {}) };
+        const outcome = interpretResponse(response, result?.text ?? '');
         if (outcome.ok) return outcome.payload;
         if (outcome.permanent) {
             throw permanentError(`Request at offset ${offset} was rejected: ${outcome.reason}`);
@@ -233,26 +197,6 @@ async function fetchPageWithClearance(cleared, { keyword, offset }) {
     }
 
     throw lastError;
-}
-
-// The in-page fetch returns raw text, so the same rule applies: only a JSON body
-// with a jobs array counts as data.
-function parseBrowserPayload(result, offset) {
-    if (result?.status === 200) {
-        try {
-            const payload = JSON.parse(result.text);
-            const jobs = payload?.response?.jobs;
-            if (Array.isArray(jobs?.basic) || Array.isArray(jobs?.sponsored)) return payload;
-        } catch {
-            // handled below
-        }
-    }
-
-    const error = new Error(
-        `Browser request for offset ${offset} returned HTTP ${result?.status ?? 'none'} without job JSON`,
-    );
-    error.challenge = true;
-    throw error;
 }
 
 async function pushJobs(items, { seenJobIds, locationFilter, resultsWanted, totalSaved, scrapedAt }) {

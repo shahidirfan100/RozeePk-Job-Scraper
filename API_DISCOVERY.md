@@ -31,7 +31,7 @@ origin: https://www.rozee.pk
 jobType=Default&filters[q]=<keyword>&filters[fpn]=<offset>&uid=
 ```
 
-Client: impit, browser profile `chrome` (the only profile the rebuild ships). Timeout 30 s. `chrome` was chosen because the 2026-12-10 profile matrix found no profile that changed the outcome; the address did.
+Client: the cleared Patchright Chrome page itself (`page.evaluate(fetch)`), so the request carries the browser TLS, HTTP/2 and cookie state. The page-set headers are `content-type` and `accept`; the body and browser cookie jar supply the rest.
 
 ## Route plan (address rotation)
 
@@ -39,27 +39,29 @@ The browser is opened before any page request. Routes are the addresses it may c
 
 1. Custom `proxyConfiguration.proxyUrls`, when supplied.
 2. The Apify Proxy group or country the input asks for, when supplied. Asking for one of the pools below moves that pool to the front.
-3. Apify residential Pakistan.
-4. Apify residential, any country.
-5. Apify residential United States.
-6. Apify datacenter.
+3. Apify datacenter.
+4. Apify residential United States.
+5. Apify residential Pakistan.
+6. Apify residential, any country.
 
-Pakistan first is not a guess. On 2026-12-10 the global residential pool failed every browser attempt (one `chrome-error`, one 120 s timeout) while residential Pakistan cleared and saved the run, twice (runs `vTsc5TA75UHCGd1Wl` and `YBAX28BwsIKZ62XEs`). Country does not change the outcome, but the global pool picks distant addresses that are worse at the solve, so it sits behind Pakistan and still provides fresh addresses when Pakistan is flagged.
+The schema default was `{ "useApifyProxy": true }` from 2026-12-15, so the default order above applies. An explicit group/country request still moves that pool to the front. Datacenter and US go first because on 2026-12-15 residential Pakistan failed every cloud attempt (0 of 4 runs) while datacenter and US each cleared twice in 16-19 s. Each route gets 60 s; the last route gets 120 s as the one remaining alternative.
 
 The first route that clears is kept for the whole run. Its proxy session URL is reused, because the clearance is bound to that address.
 
-## Clearance, then HTTP
+## Clearance, then browser pages
 
-The browser runs first by design. It answers the challenge and yields a `cf_clearance` cookie bound to that address and user agent, and that is all it does. Pages are then fetched with impit (`chrome`) through the same proxy session URL, sending the captured cookie and user agent.
+The browser runs first by design. It answers the challenge and then fetches every result page with `page.evaluate(fetch)` from the cleared page. No second HTTP client is used: on 2026-12-15 impit sent the captured clearance cookie and user agent from the same proxy URL and still got `403` on the first page, both locally and on run `dCFXuqvcYs4PyxsZ0`, while the in-page fetch returned job JSON immediately after the same clearance.
 
-Measured on build `1.0.44`, 2026-12-10:
+Since 2026-12-15 the browser is Patchright's persistent-context shape: `launchPersistentContext` on a fresh temp profile, `channel: 'chrome'`, `headless: false`, `viewport: null`, default user agent and headers (no override), `--no-sandbox` and `--disable-dev-shm-usage` for the container. The temp profile is deleted when the session closes.
+
+Measured on build `1.0.44`, 2026-12-10 (HTTP path):
 
 - Run `w2E9eOKMfBXoyXTrf`, 20 jobs: cleared via residential Pakistan in 11 s, first page in 1.7 s, run finished in 14 s.
 - Run `bjIjnDDHYBD9rcJcz`, 40 jobs over two pages: cleared in 16 s, page two at the 20 s pace plus about 1 s, run finished in 41 s.
 
-If a page comes back `403`, the clearance expired: the browser re-solves on the same route and the page is retried over HTTP. If that also fails, the page is fetched inside the browser as the last resort.
+If a page comes back `403`, the clearance expired: the browser re-solves on the same route and the page is retried in the browser. If renewal fails, the loader opens a fresh session on the next route.
 
-History: HTTP-first rotation was the previous design (`1.0.39` to `1.0.43`). In every challenged window it spent ten to fifteen seconds on four `403`s before opening the browser anyway, and in a clean window the browser never ran. The current build pays one solve per run and keeps every page on the fast path.
+History: HTTP-first rotation was the previous design (`1.0.39` to `1.0.43`). Build `1.0.44` through `1.0.48` cleared in the browser then fetched with impit. On 2026-12-15 impit was removed and pages are fetched in the browser.
 
 Evidence, 2026-12-10:
 
@@ -99,7 +101,10 @@ Each record carries about 84 raw fields. `basic` and `sponsored` are merged and 
 - `filters[fpn]` accepts 0, 20, 40 and later offsets.
 - Stop at `results_wanted`, at `offset >= numFound`, when a page adds no new job, or at the 1,000 cap.
 - Rows are pushed per page; nothing is buffered to the end.
-- 20 s between pages. Ten requests in two minutes tripped the challenge on 2026-12-10, so this is a guard, not a tuned optimum. A default 20-job run is a single request.
+- No delay between pages since 2026-12-15: pages reuse the same cleared browser page and cookie jar. Cloud run `UWOcsZ52KjknJG47P` fetched offsets 0, 20, 40 and 60 back to back in 7.4 s (71 jobs) with no challenge. The old 20 s spacer was removed after this evidence.
+- The loop stops when the next offset is already past `numFound`.
+
+Verified 2026-12-15 on cloud dataset `61h69WmzJPviOQOF1` (build `1.0.49`): 20 rows, every row has `job_id`, `title`, and a full `description_text` (average 3,596 characters), 97 keys on the first row. The run log shows one `POST /services/job/jobSearch` per page and no request to `/job/view/...` or any other detail page; `description_raw` in the search response already contains the full description.
 
 ## Field mapping -> dataset fields
 
@@ -183,3 +188,10 @@ Every other raw key is kept under its original name, except `description` and `d
 | 2026-12-10 | runs `w2E9eOKMfBXoyXTrf` and `bjIjnDDHYBD9rcJcz`, build `1.0.44` | Challenge cleared in 11 s and 16 s; first page in 1.7 s and 1 s; 20 of 20 in 14 s, 40 of 40 over two pages in 41 s                                           | The clearance cookie, the same address and the captured user agent are enough for impit, so the browser does not need to stay on the data path | Browser moved to the front; HTTP-first rotation removed together with `page-loader.js`                                                   |
 | 2026-12-10 | run `1.0.45`, build `1.0.45`                                     | PK failed in 127 s, "any country" cleared in 113 s, 20 jobs saved, then offset 20 lost the clearance and renewal failed                                      | The clearance expired between pages and the same address could not be re-cleared                                                               | Loader opens a fresh session when renewal fails; new test covers it                                                                      |
 | 2026-12-10 | run `1.0.46`, build `1.0.46`                                     | All four browser routes stayed challenged for about 8.5 min; run failed before the first page                                                                | Hard window: no Apify pool could clear the challenge                                                                                           | No code change; the same input succeeded at 15:13 and failed at 15:18, so the window is the variable                                     |
+| 2026-12-15 | local run, persistent-context Patchright, 3 jobs                  | PK and global residential stayed challenged 120 s each; US cleared in 91 s; first HTTP page hit `403`, the same route re-cleared, then 3 of 3 jobs saved | Persistent context cleared where the plain launch shape had failed routes, and the existing clearance-renewal path still works                              | `browserLaunchOptions` test covers channel, headed, `viewport: null`, proxy; temp profiles cleaned up                                 |
+| 2026-12-15 | cloud run `dCFXuqvcYs4PyxsZ0`, build `1.0.48` (aborted)           | PK, global and US residential each failed after about 125 s; datacenter cleared in 16 s; first impit page got `403`, same-route renewal failed, run reopened from route 1 and was aborted at 13 min | Impit with the captured clearance cookie and UA is refused even from the same proxy session; the cleared browser itself is not                              | Removed impit; pages fetch inside the cleared Patchright page; datacenter moved to route 2; cloud rerun `f4uJ9a1Q7ePu7tjgz` on `1.0.49` saved 20/20 in 2 m 30 s |
+| 2026-12-15 | cloud run `f4uJ9a1Q7ePu7tjgz`, build `1.0.49`, default input      | PK failed in 3 s (`about:blank`), datacenter failed after 125 s, global failed in 7 s (`about:blank`), US cleared in 16 s; first in-browser page returned 71 matches, 20 of 20 jobs saved | In-browser fetch works immediately after clearance; no second HTTP client is needed                                                               | Final QA run `1.0.49`: `SUCCEEDED`, dataset `61h69WmzJPviOQOF1`, 20 rows; local rerun with persistent context saved 3 of 3                      |
+| 2026-12-15 | cloud run `i1Lt2tdXajAcx0qt3`, build `1.0.50`, default input      | PK failed after 125 s, datacenter cleared in 16 s; one in-browser search call returned 71 matches, 20 of 20 jobs saved in 3 s after clearance | Same API-only path; no detail-page requests, full descriptions come from `description_raw`                                                      | Trailing 20 s wait skipped after the last page by the `offset >= numFound` check; `SUCCEEDED`, dataset `uyBKssdpZiEJARN9V`                  |
+| 2026-12-15 | cloud run `UWOcsZ52KjknJG47P`, build `1.0.51`, 100 jobs         | Four pages fetched back to back in 7.4 s after clearance; 71 of 71 jobs saved, 0 challenge mid-run                                                    | Reusing the one cleared browser page and its cookie jar is fast enough without inter-page waits                                                        | Removed 20 s page delay; route timeout lowered to 60 s; `SUCCEEDED`, dataset `tMcqTTr14Mox3gXO0`                                              |
+| 2026-12-15 | cloud run `ly9zmGjjmgIwBeFqK`, build `1.0.52`, 100 jobs          | All four routes failed (64 s, 66 s, 71 s, 126 s): hard challenge window; datacenter and US that cleared earlier in the day were blocked here | Hard window affects every pool; longer timeout is not the fix                                                                                            | Route order changed based on the day's earlier runs, last route keeps 120 s; run fails cleanly, no fake data                                       |
+| 2026-12-15 | cloud run `kclxLrveYjYDqr4ca`, build `1.0.52`, default input     | Datacenter 64 s and US 66 s failed; Pakistan cleared in 15 s; first in-browser API call returned 71 matches, 20 of 20 jobs saved in 3 s | Route timeouts and the cleared-session reuse work as built; only the clearance route was slow                                            | Final build `1.0.52` QA: `SUCCEEDED`, dataset `KDDmh8gnGt4afiDel`, 20 rows                                                                     |

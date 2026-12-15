@@ -1,7 +1,12 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { chromium } from 'patchright';
 
 const CHALLENGE_TITLE = /just a moment|attention required|checking your browser|verify you are human/i;
-const CHALLENGE_TIMEOUT_MS = 120000;
+const CHALLENGE_TIMEOUT_MS = 60000;
+const LAST_ROUTE_TIMEOUT_MS = 120000;
 
 // The browser exists to answer the Cloudflare challenge and nothing else. Once
 // it holds a clearance, the pages are fetched over HTTP from the same proxy
@@ -9,50 +14,56 @@ const CHALLENGE_TIMEOUT_MS = 120000;
 export async function openClearedSession({ baseUrl, keyword, candidates, log }) {
     let lastError = new Error('no proxy candidate was provided');
 
-    for (const { label, url } of candidates) {
+    for (const [index, { label, url }] of candidates.entries()) {
         const started = Date.now();
-        let browser;
+        const timeoutMs = index === candidates.length - 1 ? LAST_ROUTE_TIMEOUT_MS : CHALLENGE_TIMEOUT_MS;
+        let context;
+        let userDataDir;
         try {
-            browser = await chromium.launch({
-                headless: false,
-                channel: 'chrome',
-                ...proxyOptions(url),
-                args: ['--no-sandbox', '--disable-dev-shm-usage'],
-            });
-            const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1366, height: 900 } });
-            await clearChallenge(page, searchUrl(baseUrl, keyword));
+            userDataDir = await mkdtemp(join(tmpdir(), 'rozee-chrome-'));
+            context = await chromium.launchPersistentContext(userDataDir, browserLaunchOptions(url));
+            const page = context.pages()[0] ?? (await context.newPage());
+            await clearChallenge(page, searchUrl(baseUrl, keyword), timeoutMs);
             log.info(
-                `Cleared the challenge via ${label} in ${Math.round((Date.now() - started) / 1000)} s; pages now load over HTTP.`,
+                `Cleared the challenge via ${label} in ${Math.round((Date.now() - started) / 1000)} s; fetching pages in the browser.`,
             );
-            return await createSession({ browser, page, proxyUrl: url, label, baseUrl, keyword, log });
+            return await createSession({ context, page, userDataDir, proxyUrl: url, label, baseUrl, keyword, log });
         } catch (error) {
             lastError = error;
             log.warning(`Browser attempt via ${label} failed: ${shortMessage(error)}`);
-            await browser?.close().catch(() => {});
+            await context?.close().catch(() => {});
+            if (userDataDir) await rm(userDataDir, { recursive: true, force: true }).catch(() => {});
         }
     }
 
     throw lastError;
 }
 
-async function createSession({ browser, page, proxyUrl, label, baseUrl, keyword, log }) {
+// Real Chrome in a headed, persistent context with no viewport or user agent
+// override: Patchright's stealth patches only cover this shape (Pattern C).
+export function browserLaunchOptions(proxyUrl) {
+    return {
+        channel: 'chrome',
+        headless: false,
+        viewport: null,
+        ...proxyOptions(proxyUrl),
+        args: ['--no-sandbox', '--disable-dev-shm-usage'],
+    };
+}
+
+async function createSession({ context, page, userDataDir, proxyUrl, label, baseUrl, keyword, log }) {
     return {
         label,
         proxyUrl,
-        cookies: async () => {
-            const jar = await page.context().cookies();
-            return jar
-                .filter((cookie) => /(^|\.)rozee\.pk$/.test(cookie.domain))
-                .map((cookie) => `${cookie.name}=${cookie.value}`)
-                .join('; ');
-        },
-        userAgent: () => page.evaluate(() => navigator.userAgent),
         refresh: async () => {
             await clearChallenge(page, searchUrl(baseUrl, keyword));
             log.info(`Cleared the challenge again via ${label}.`);
         },
         fetchInPage: (offset) => fetchInPage(page, baseUrl, keyword, offset),
-        close: () => browser.close(),
+        close: async () => {
+            await context.close().catch(() => {});
+            await rm(userDataDir, { recursive: true, force: true }).catch(() => {});
+        },
     };
 }
 
@@ -60,12 +71,12 @@ function searchUrl(baseUrl, keyword) {
     return `${baseUrl}/job/jsearch/q/${encodeURIComponent(keyword)}`;
 }
 
-async function clearChallenge(page, url) {
+async function clearChallenge(page, url, timeoutMs = CHALLENGE_TIMEOUT_MS) {
     // A challenge page can keep the document "loading" for minutes, so a
     // navigation timeout here is expected; the page state tells us the outcome.
-    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: CHALLENGE_TIMEOUT_MS }).catch(() => {});
+    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs }).catch(() => {});
 
-    const deadline = Date.now() + CHALLENGE_TIMEOUT_MS;
+    const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
         const state = await readPageState(page);
 
@@ -149,7 +160,15 @@ async function fetchInPage(page, baseUrl, keyword, offset) {
                         body,
                         credentials: 'include',
                     });
-                    return { status: response.status, text: await response.text() };
+                    return {
+                        status: response.status,
+                        text: await response.text(),
+                        headers: {
+                            'content-type': response.headers.get('content-type') ?? '',
+                            'retry-after': response.headers.get('retry-after') ?? '',
+                            'cf-ray': response.headers.get('cf-ray') ?? '',
+                        },
+                    };
                 },
                 { url: apiUrl, body: payload },
             );
@@ -171,7 +190,15 @@ async function fetchInPage(page, baseUrl, keyword, offset) {
                     origin: baseUrl,
                 },
             });
-            return { status: response.status(), text: await response.text() };
+            return {
+                status: response.status(),
+                text: await response.text(),
+                headers: {
+                    'content-type': response.headers()['content-type'] ?? '',
+                    'retry-after': response.headers()['retry-after'] ?? '',
+                    'cf-ray': response.headers()['cf-ray'] ?? '',
+                },
+            };
         }
     }
 

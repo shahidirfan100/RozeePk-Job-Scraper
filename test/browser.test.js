@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { readPageState } from '../src/browser.js';
+import { browserLaunchOptions, readPageState } from '../src/browser.js';
 import { createLoader } from '../src/loader.js';
 
 function fakePage({ url, title = '', text = '' }) {
@@ -56,6 +56,15 @@ test('a cleared challenge needs the Rozee origin, a real title, and body text', 
 
     const thin = await readPageState(fakePage({ url: 'https://www.rozee.pk/', title: 'Jobs', text: 'short' }));
     assert.equal(thin.ready, false);
+});
+
+test('launches real Chrome headed with no viewport override and the route proxy', () => {
+    const options = browserLaunchOptions('http://user:pass@proxy.example.com:8080');
+    assert.equal(options.channel, 'chrome');
+    assert.equal(options.headless, false);
+    assert.equal(options.viewport, null);
+    assert.deepEqual(options.proxy, { server: 'http://proxy.example.com:8080', username: 'user', password: 'pass' });
+    assert.equal(browserLaunchOptions(null).proxy, undefined);
 });
 
 test('an error page is reported as an error, not a cleared challenge', async () => {

@@ -34,9 +34,7 @@
             "description": "Apify Proxy is enabled by default, because Rozee asks some network addresses to pass a bot check. The Actor opens a session that answers the check, then reads every page quickly from the same address. If one route cannot clear the check, it moves to the next one. Leave this unchanged unless you have your own proxies, which are tried first.",
             "editor": "proxy",
             "default": {
-                "useApifyProxy": true,
-                "apifyProxyGroups": ["RESIDENTIAL"],
-                "apifyProxyCountry": "PK"
+                "useApifyProxy": true
             }
         }
     },
